@@ -1,0 +1,114 @@
+# AFib Sentinel
+
+Personal experiment, not a medical device. An iPhone app that reads a Polar H10 all night, spots early
+beats (PACs), bursts and possible AFib in real time, and wakes you with a loud alarm. Recordings stay
+on the phone: the app sends nothing anywhere unless you share a file.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `SentinelCore/` | Swift package: the detector, Polar protocol parsing, CSV import, synthetic data, tests, and the `sentinel-replay` command-line tool. No iOS dependencies. |
+| `AFibSentinel/` | The iOS app (SwiftUI): Bluetooth, recording, alarms, screens. |
+| `Config/` | Info.plist and entitlements. |
+| `tools/` | Scripts that generated the app icon and alarm sounds. |
+| `data/` | Your inner tape recordings, unzipped (git-ignored, never committed). |
+
+## Put it on your iPhone
+
+1. Open `AFibSentinel.xcodeproj` in Xcode 26.
+2. Create `Config/Team.xcconfig` with one line, `DEVELOPMENT_TEAM = YOURTEAMID`. Git ignores this file, so your
+   ID stays out of the project. (Picking a Team under **Signing & Capabilities** also works, but writes the ID
+   into the project file.) Change the bundle identifier (`local.afibsentinel.app`) to something unique if Xcode
+   asks.
+3. If signing fails on a free Apple account, delete the **Time Sensitive Notifications** capability.
+   The system alarm (AlarmKit) doesn't need it; only the fallback notification does.
+4. Plug in the phone, pick it as the run destination and press Run. On the phone, allow
+   Notifications, Bluetooth, Alarms and Motion & Fitness when asked.
+5. Free accounts: the app stops launching after 7 days. Press Run again to renew it.
+
+## Before the first real night
+
+- Pair the strap on the Record tab. Close Polar Beat / inner tape first: the H10 talks to one app at a time.
+- Try **Try a demo night** on the Record tab: it plays 8 synthetic minutes in about 25 seconds through the
+  real detector and alarm, so you hear what the alarm sounds like.
+- Keep the phone on the charger and Sentinel in the foreground or locked (don't swipe it away).
+- Alarms take the media volume to maximum and ramp from soft to full (Settings › Alarm sound). Test it once:
+  volume down, Silent and Sleep Focus on, start the demo, lock the phone. In History, the demo's events
+  should include `Alarm volume (before=…% now=100%)`.
+- The backup system alarm plays at the ringer volume, which no app can change. Turn it up in Settings ›
+  Sounds & Haptics, and turn off **Change with Buttons** so it stays up.
+
+## Getting up for an alarm
+
+Asleep, a heart alarm has no button. It stops once you've walked 40 steps with the phone (Settings ›
+Stopping an alarm: off, 20, 40, 60 or 100). Steps come from the phone's motion coprocessor (CMPedometer),
+which counts while the phone is locked too, because the sounding alarm keeps the app running. Until steps
+are being counted, Apple's backup alarm rings again every 2 minutes, and at once if the volume is turned
+down with the phone locked (the app can't turn it back up then). If no steps reach the goal in 3 minutes a
+**Steps not counting? Stop the alarm** button appears. Lost-signal alarms and awake alerts still stop with a
+tap, and so does everything if Motion & Fitness is off. `alarm_dismissed` events record how: `by=walked`,
+`by=escape` or `by=tap`, with the step count.
+
+## Looking back
+
+History › a recording › **Browse ECG** (or **Scroll back through tonight** on the Record tab while
+recording) shows one 6-second ECG strip on paper scale above the R-R intervals of the last 1 minute,
+5 minutes, 30 minutes or 2 hours. Both share one centre line and scroll together: drag the strip for small
+steps, drag the R-R chart for big ones, tap the chart to jump. The white dots are the beats in the strip,
+red shading is possible AFib, and ticks along the top mark what ‹ and › jump between.
+
+## Daytime recording
+
+Pick **Awake** on the Record tab (it's suggested outside the alarm hours), or switch to it while recording.
+Awake alerts only vibrate: three taps, repeated every 10 s for 2 minutes or until dismissed, plus a
+lock-screen notice with a silent sound so it vibrates too. Nothing plays, the volume isn't touched, other
+apps' audio keeps going, and no AlarmKit alarm is set (they always ring). Alerts come at any time of day.
+The dead-man's switch becomes a vibrating notice. Switch to **Asleep** before bed: that turns the volume up
+while the app is open. Each switch is logged as a `mode` event, and History marks day recordings with a sun.
+The detector thresholds are the night ones; walking may need different ones once there's daytime data.
+
+## Check the detector on a Mac
+
+```bash
+cd SentinelCore && swift test
+```
+
+```bash
+cd SentinelCore && swift run -c release sentinel-replay ../data/2026-12-06/rr/rr_2026-12-06.csv --from 22:00
+```
+
+Add ECG files (any CSV with `t_utc_ms` and `uv` columns, e.g. `../data/2026-12-06/ecg/*.csv`) to check long
+intervals and extra beats against the ECG the way the app does live. The strap reports each R-R interval
+seconds after the ECG shows the beat, so the detector first lines the two up by matching R-R patterns.
+
+`sentinel-replay` prints every alarm, episode and noisy stretch it would have produced. Add `--beats` to list
+each flagged beat, `--suppressed` to see alarms held back by cooldown or the quiet window, and
+`--events-csv out.csv` to save them. The real-recording tests run only when `data/` is present.
+
+## Known limits
+
+- Bluetooth, ECG streaming and all-night recording work on the phone (Dec 10). The live ECG checks of
+  pauses and extra beats have only been replayed on recordings so far.
+- System alarms use Apple's alarm sound. A custom sound crashed SpringBoard on the iOS 26.5 simulator
+  every time, so it is off until it can be tried on a phone.
+- Setting the volume uses the `MPVolumeView` slider workaround (no public API exists). It's fine for a
+  personal build, though App Review may object to it. It only works while the app is open, so the volume
+  goes to 100% when the night starts and is put back when it stops.
+- The ECG check confirms that an extra beat happened when the strap says; it doesn't yet tell PACs from PVCs.
+  The one shape check: a "couplet" whose first beat is shaped unlike the normal beats and whose second
+  matches them counts as one extra beat (thresholds tuned on a single night, Dec 10).
+- The strap sometimes never reports an extra beat. If it is followed by a pause, the interval doubles and
+  the R-R rule catches it. If not (a beat squeezed between two normal ones), the strap's interval barely
+  changes, so with ECG streaming each ordinary interval is also searched for a beat: big, steep, the
+  largest spike near it, with the trace back at its level afterwards. It's logged as a hidden extra beat
+  with `shape=between_beats` and counts toward the dense extra-beat alarm. Tuned on 5 such beats and 3
+  movement swings (Dec 10 and the night of Dec 10–11); 0 found in Dec 6's 2 hours of ECG.
+- Adjusting the strap makes it invent and skip beats. The irregular-run alarm is held while movement swamps
+  the ECG, and sounds as soon as the last few irregular seconds are readable. The possible-AFib alarm isn't
+  held, so handling the strap for a minute or so could still set it off.
+- Walk to stop works on the phone, but counting with the phone locked hasn't been checked separately. The
+  simulator has no step counter; test there with simulated walking (`-fakeSteps`, `-fakeStepsDelay`, `-walkEscapeAfter` launch
+  arguments, debug builds only).
+- Not built yet: the position alert, the night report PDF, sleep stages,
+  iCloud backup.

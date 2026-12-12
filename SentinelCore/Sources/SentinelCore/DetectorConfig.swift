@@ -1,0 +1,134 @@
+import Foundation
+
+/// Every detection threshold, alarm rule and timing. All values are user-tunable.
+/// Defaults were checked against the Dec 6, 7 and 9 recordings.
+public struct DetectorConfig: Codable, Sendable, Equatable {
+    // MARK: Cleaning
+    /// Intervals shorter than this are artifacts and are dropped.
+    public var minValidRRMs: Double = 300
+    /// Intervals longer than this break the beat sequence (logged as a pause).
+    public var maxValidRRMs: Double = 3000
+    /// A timestamp jump this much longer than the interval itself means data was lost.
+    public var maxGapSeconds: Double = 2.5
+
+    // MARK: Baseline
+    /// Rolling median of this many accepted normal intervals.
+    public var baselineBeats: Int = 20
+    /// Normal beats needed before classification starts.
+    public var baselineWarmupBeats: Int = 10
+    /// A beat within this fraction of baseline counts as normal.
+    public var normalTolerance: Double = 0.20
+    /// After this many steady rejected beats, the baseline is reseeded (sustained rate change).
+    public var rateChangeReseedBeats: Int = 12
+
+    // MARK: Premature beats
+    /// A premature beat is at least this much shorter than baseline (15–30% is sensible, default 20%).
+    public var prematurity: Double = 0.20
+    /// Milder prematurity that still counts when followed by a clear compensatory pause.
+    public var compensatoryPrematurity: Double = 0.10
+    /// Length of that pause relative to baseline.
+    public var compensatoryPauseRatio: Double = 1.15
+    /// Consecutive short beats longer than this are treated as a rate change, not a run.
+    public var maxRunBeats: Int = 8
+
+    // MARK: Hidden extra beats (doubled interval, probable PVC)
+    public var hiddenBeatMinRatio: Double = 1.75
+    public var hiddenBeatMaxRatio: Double = 2.3
+
+    /// A 30 s window is noise when at least this share of intervals are artifacts or shorter than `noiseShortRRMs`.
+    public var noiseFraction: Double = 0.10
+    public var noiseShortRRMs: Double = 350
+
+    /// Report a pause when no beat of any kind occurred for this long.
+    public var pauseMs: Double = 2000
+    /// No pauses are reported for this long after connecting or after a data gap: the strap's first
+    /// R-R values then can span beats it never reported.
+    public var pauseSettleSeconds: Double = 60
+
+    // MARK: Alarm rules
+    public var earlyWarningEnabled = true
+    /// Early warning: this many PACs (PVCs excluded)...
+    public var earlyWarningCount = 3
+    /// ...within this many seconds.
+    public var earlyWarningWindowSeconds: Double = 600
+
+    public var burstEnabled = true
+    /// Burst: this many premature beats...
+    public var burstCount = 4
+    /// ...within this many seconds,
+    public var burstWindowSeconds: Double = 60
+    /// or an irregular run at least this long...
+    public var irregularRunSeconds: Double = 5
+    /// ...made of at least this many irregular beat-to-beat changes.
+    public var irregularRunMinBeats = 6
+
+    public var denseBurstEnabled = true
+    /// Dense extra-beat burst: this many extra beats of any kind (PACs, PVCs, hidden beats)...
+    public var denseBurstCount = 8
+    /// ...within this many seconds.
+    public var denseBurstWindowSeconds: Double = 300
+
+    public var afibOnsetAlarmEnabled = true
+
+    /// No repeat alarm of the same or lower urgency for this long after one is dismissed.
+    public var cooldownSeconds: Double = 600
+    /// Alarms (other than AFib onset and lost signal) only sound inside this window.
+    public var quietWindow = DailyWindow(startMinute: 22 * 60, endMinute: 8 * 60)
+
+    /// Alarm when no data arrives for this long.
+    public var signalLossSeconds: Double = 180
+
+    // MARK: Possible AFib
+    /// Beat-to-beat change larger than this fraction of the local interval counts as irregular.
+    public var irregularDiffFraction: Double = 0.10
+    public var afibWindowSeconds: Double = 30
+    public var afibMinBeats = 15
+    public var afibCV: Double = 0.12
+    public var afibRMSSDMs: Double = 100
+    /// Share of irregular beat-to-beat changes in the window (keeps single extra beats out).
+    public var afibIrregularFraction: Double = 0.5
+    /// Above this share of intervals repeating a 2–4 beat pattern, it's bigeminy/trigeminy, not AF.
+    public var afibMaxPatternFraction: Double = 0.6
+    /// The window must stay irregular this long to confirm.
+    public var afibSustainSeconds: Double = 30
+    /// Regular beats in a row that separate one irregular stretch from the next (onset back-dating).
+    public var onsetRegularStreak = 8
+
+    // MARK: Conversion
+    /// Rhythm must hold regular this long to end an episode.
+    public var conversionHoldSeconds: Double = 60
+    /// Allowed share of irregular changes during that hold (isolated extra beats).
+    public var conversionMaxIrregularFraction: Double = 0.2
+    /// An irregular change resets the hold if the last 30 s are still this irregular.
+    public var conversionResetIrregularFraction: Double = 0.25
+    public var longEpisodeNoticeSeconds: Double = 12 * 3600
+
+    // MARK: Low rate
+    public var lowRateBpm: Double = 55
+    public var lowRateSeconds: Double = 120
+    public var lowRateAlarmEnabled = false
+
+    public init() {}
+}
+
+extension DetectorConfig {
+    /// Decodes saved settings, filling any keys added since they were saved with defaults.
+    public static func decodeMerged(from data: Data) -> DetectorConfig {
+        decodeWithDefaults(DetectorConfig.self, from: data, defaults: DetectorConfig())
+    }
+}
+
+/// Decodes `data` over the JSON encoding of `defaults`, so missing keys keep their default values.
+public func decodeWithDefaults<T: Codable>(_ type: T.Type, from data: Data, defaults: T) -> T {
+    guard
+        let defaultData = try? JSONEncoder().encode(defaults),
+        var base = try? JSONSerialization.jsonObject(with: defaultData) as? [String: Any],
+        let stored = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    else { return defaults }
+    base.merge(stored) { _, new in new }
+    guard
+        let merged = try? JSONSerialization.data(withJSONObject: base),
+        let value = try? JSONDecoder().decode(T.self, from: merged)
+    else { return defaults }
+    return value
+}

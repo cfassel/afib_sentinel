@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Sentinel reads heartbeats from your Polar H10 chest strap all night.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>Sentinel counts your steps while an alarm sounds, so the alarm only stops once you are up and walking.</string>
+	<key>NSAlarmKitUsageDescription</key>
+	<string>Sentinel sounds an alarm that breaks through Silent and Focus when it sees a burst of extra beats or possible AFib.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>bluetooth-central</string>
+		<string>audio</string>
+	</array>
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+</dict>
+</plist>

@@ -1,0 +1,211 @@
+import Foundation
+
+public enum EctopicKind: String, Codable, Sendable {
+    /// Premature beat visible in the R-R stream. Counted as a PAC until ECG classification exists.
+    case pac = "PAC"
+    /// Doubled interval: an extra beat the strap's R-R feed missed. Treated as a probable PVC.
+    case hiddenBeat = "hidden-PVC"
+}
+
+public enum EctopicShape: String, Codable, Sendable {
+    case premature        // short interval, then a longer one
+    case compensatory     // mildly early, followed by a clear compensatory pause
+    case couplet          // two premature beats in a row
+    case run              // three or more premature beats in a row
+    /// What looks like a couplet in the R-R stream, but the ECG shows only the first beat is an
+    /// extra one (shaped unlike the normal beats); the second came early yet looks normal. Counted once.
+    case earlyThenNormal = "early_then_normal"
+    case doubled          // hidden beat inside a ~2x interval
+    /// A beat the strap never reported, found in the ECG between two strap beats whose interval
+    /// is of ordinary length (no pause after it, so the R-R stream can't show it).
+    case betweenBeats = "between_beats"
+}
+
+public struct EctopicBeat: Codable, Sendable, Hashable {
+    /// Estimated time of the extra beat.
+    public var t: Double
+    public var kind: EctopicKind
+    public var shape: EctopicShape
+    /// The interval that ended with (or contained) the extra beat.
+    public var rrMs: Double
+    public var prevMs: Double
+    public var nextMs: Double
+    public var baselineMs: Double
+    /// Position in a couplet/run (1-based) and its length; 1/1 for isolated beats.
+    public var runIndex: Int
+    public var runLength: Int
+    /// How the ECG backed it up (only beats it confirmed, or that had no ECG to check, count towards alarms).
+    public var check: BeatCheck = .noECG
+    /// Found only in the ECG: ms from the previous beat to this one.
+    public var couplingMs: Double?
+    /// Found only in the ECG: its shape against the recent normal beats ("normal", "different", "unknown").
+    public var ecgShape: String?
+    /// Found only in the ECG: strap time minus ECG time used to line them up (s).
+    public var ecgOffset: Double?
+
+    /// rr / baseline.
+    public var prematurity: Double { rrMs / baselineMs }
+}
+
+public enum AlarmKind: String, Codable, Sendable, CaseIterable {
+    case earlyWarning
+    case denseBurst
+    case burst
+    case afibOnset
+    case lowRate
+    case signalLost
+
+    /// Higher-urgency alarms break through the cooldown left by lower ones.
+    public var severity: Int {
+        switch self {
+        case .lowRate: 0
+        case .earlyWarning, .denseBurst: 1
+        case .burst: 2
+        case .afibOnset: 3
+        case .signalLost: 4
+        }
+    }
+
+    public var title: String {
+        switch self {
+        case .earlyWarning: "Extra beats"
+        case .denseBurst: "Dense extra beats"
+        case .burst: "Burst of early beats"
+        case .afibOnset: "Possible AFib"
+        case .lowRate: "Low heart rate"
+        case .signalLost: "No signal from strap"
+        }
+    }
+}
+
+public struct AlarmTrigger: Codable, Sendable, Hashable {
+    public var t: Double
+    public var kind: AlarmKind
+    public var reason: String
+    public var heartRateBpm: Double?
+    /// The last 60 seconds of R-R intervals.
+    public var recentRR: [RRInterval]
+}
+
+public enum SuppressionReason: String, Codable, Sendable {
+    case cooldown
+    case outsideQuietWindow
+    /// Movement swamped the ECG, so the strap's beat times can't be trusted (handling the strap).
+    case ecgUnreadable
+}
+
+public struct AFibEpisode: Codable, Sendable, Hashable {
+    public var start: Double
+    public var confirmedAt: Double
+    public var end: Double?
+    public var meanBpm: Double?
+    public var maxBpm: Double?
+    /// Mean rate over the last 10 minutes minus the mean 15–40 minutes before the end.
+    public var rateRiseBeforeEndBpm: Double?
+    /// The recording began during this episode, so its true start is earlier.
+    public var inProgressAtRecordingStart: Bool
+
+    public func duration(now: Double) -> Double { (end ?? now) - start }
+}
+
+public enum DetectorEvent: Sendable, Hashable {
+    case ectopic(EctopicBeat)
+    /// The strap's R-R pattern looked like an extra beat, but the clean ECG shows none: a strap glitch.
+    case ectopicRuledOut(EctopicBeat)
+    case artifact(t: Double, rrMs: Double)
+    /// A beat-free interval of at least `pauseMs`, and how it was checked.
+    case pause(t: Double, durationMs: Double, check: PauseCheck)
+    /// The strap reported one long interval but the ECG shows beats inside it: the strap missed
+    /// them (typically while recovering from movement). Not a pause.
+    case missedBeats(t: Double, strapMs: Double, ecgBeats: Int)
+    case irregularRun(start: Double, end: Double, changes: Int)
+    case alarm(AlarmTrigger)
+    case alarmSuppressed(AlarmTrigger, SuppressionReason)
+    case afibOnset(AFibEpisode)
+    case afibLongEpisode(AFibEpisode)
+    case afibEnd(AFibEpisode)
+    case lowRate(t: Double, since: Double, bpm: Double)
+    case signalLost(t: Double, lastBeat: Double)
+    case signalRestored(t: Double, gapSeconds: Double)
+    case rateChange(t: Double, baselineMs: Double)
+    /// Stretch of unusable signal; detection was paused.
+    case noise(start: Double, end: Double)
+
+    public var t: Double {
+        switch self {
+        case .ectopic(let b), .ectopicRuledOut(let b): b.t
+        case .artifact(let t, _), .pause(let t, _, _), .missedBeats(let t, _, _): t
+        case .irregularRun(let start, _, _), .noise(let start, _): start
+        case .alarm(let a), .alarmSuppressed(let a, _): a.t
+        case .afibOnset(let e), .afibLongEpisode(let e): e.confirmedAt
+        case .afibEnd(let e): e.end ?? e.confirmedAt
+        case .lowRate(let t, _, _), .signalLost(let t, _), .signalRestored(let t, _), .rateChange(let t, _): t
+        }
+    }
+}
+
+/// Flat form of an event for CSV logs and exports.
+public struct EventRecord: Codable, Sendable, Hashable {
+    public var t: Double
+    public var type: String
+    public var subtype: String
+    public var heartRateBpm: Double?
+    public var detail: String
+
+    public init(t: Double, type: String, subtype: String = "", heartRateBpm: Double? = nil, detail: String = "") {
+        self.t = t
+        self.type = type
+        self.subtype = subtype
+        self.heartRateBpm = heartRateBpm
+        self.detail = detail
+    }
+}
+
+extension DetectorEvent {
+    public var record: EventRecord {
+        func f(_ x: Double) -> String { String(format: "%.0f", x) }
+        func beatDetail(_ b: EctopicBeat) -> String {
+            "shape=\(b.shape.rawValue) rr=\(f(b.rrMs)) prev=\(f(b.prevMs)) next=\(f(b.nextMs)) baseline=\(f(b.baselineMs)) run=\(b.runIndex)/\(b.runLength)"
+                + (b.couplingMs.map { " coupling=\(f($0))" } ?? "") + (b.ecgShape.map { " ecg_shape=\($0)" } ?? "")
+                + (b.ecgOffset.map { String(format: " ecg_offset=%.2f", $0) } ?? "")
+        }
+        switch self {
+        case .ectopic(let b):
+            return EventRecord(t: b.t, type: "extra_beat", subtype: b.kind.rawValue, detail: beatDetail(b) + " check=\(b.check.rawValue)")
+        case .ectopicRuledOut(let b):
+            return EventRecord(t: b.t, type: "extra_beat_ruled_out", subtype: b.kind.rawValue, detail: beatDetail(b) + " check=ecg_refuted")
+        case .artifact(let t, let rr):
+            return EventRecord(t: t, type: "artifact", detail: "rr=\(f(rr))")
+        case .pause(let t, let ms, let check):
+            return EventRecord(t: t, type: "pause", detail: "duration_ms=\(f(ms)) check=\(check.rawValue)")
+        case .missedBeats(let t, let ms, let n):
+            return EventRecord(t: t, type: "missed_beats", detail: "strap_rr_ms=\(f(ms)) ecg_beats=\(n)")
+        case .irregularRun(let start, let end, let n):
+            return EventRecord(t: start, type: "irregular_run", detail: String(format: "duration_s=%.1f changes=%d", end - start, n))
+        case .alarm(let a):
+            return EventRecord(t: a.t, type: "alarm", subtype: a.kind.rawValue, heartRateBpm: a.heartRateBpm, detail: a.reason)
+        case .alarmSuppressed(let a, let why):
+            return EventRecord(t: a.t, type: "alarm_suppressed", subtype: a.kind.rawValue, heartRateBpm: a.heartRateBpm, detail: "\(why.rawValue): \(a.reason)")
+        case .afibOnset(let e):
+            return EventRecord(t: e.start, type: "afib_onset", detail: String(format: "confirmed_at=%.3f in_progress_at_start=%@", e.confirmedAt, e.inProgressAtRecordingStart ? "true" : "false"))
+        case .afibLongEpisode(let e):
+            return EventRecord(t: e.start + 12 * 3600, type: "afib_12h", detail: String(format: "start=%.3f reaches_24h=%.3f", e.start, e.start + 24 * 3600))
+        case .afibEnd(let e):
+            var d = String(format: "start=%.3f duration_s=%.0f", e.start, e.duration(now: e.end ?? e.start))
+            if let m = e.meanBpm { d += String(format: " mean_bpm=%.0f", m) }
+            if let m = e.maxBpm { d += String(format: " max_bpm=%.0f", m) }
+            if let r = e.rateRiseBeforeEndBpm { d += String(format: " rate_rise_bpm=%.0f", r) }
+            return EventRecord(t: e.end ?? e.confirmedAt, type: "afib_end", heartRateBpm: e.meanBpm, detail: d)
+        case .lowRate(let t, let since, let bpm):
+            return EventRecord(t: t, type: "low_rate", heartRateBpm: bpm, detail: String(format: "since=%.3f", since))
+        case .signalLost(let t, let last):
+            return EventRecord(t: t, type: "signal_lost", detail: String(format: "last_beat=%.3f", last))
+        case .signalRestored(let t, let gap):
+            return EventRecord(t: t, type: "signal_restored", detail: String(format: "gap_s=%.0f", gap))
+        case .rateChange(let t, let b):
+            return EventRecord(t: t, type: "baseline_reset", detail: "baseline_ms=\(f(b))")
+        case .noise(let start, let end):
+            return EventRecord(t: start, type: "noise", detail: String(format: "duration_s=%.0f", end - start))
+        }
+    }
+}

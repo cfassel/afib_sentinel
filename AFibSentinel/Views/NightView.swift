@@ -1,0 +1,503 @@
+import Charts
+import SentinelCore
+import SwiftUI
+
+struct NightView: View {
+    @Environment(NightSession.self) private var session
+
+    var body: some View {
+        if session.isRecording {
+            MonitorView()
+        } else {
+            NavigationStack { PreflightView() }
+        }
+    }
+}
+
+// MARK: - Before the night
+
+private struct PreflightView: View {
+    @Environment(NightSession.self) private var session
+    @Environment(SettingsStore.self) private var settings
+    @Environment(PolarH10Client.self) private var ble
+    @Environment(AlarmController.self) private var alarms
+    @State private var showConnect = false
+    @State private var mode: SessionMode = .night
+    @State private var suggested = false
+
+    var body: some View {
+        List {
+            Section {
+                Button { showConnect = true } label: { StrapRow() }
+                    .foregroundStyle(.primary)
+            } header: {
+                Text("Strap")
+            }
+
+            Section {
+                Picker("Mode", selection: $mode) {
+                    Text("Asleep").tag(SessionMode.night)
+                    Text("Awake").tag(SessionMode.day)
+                }
+                .pickerStyle(.segmented)
+            } footer: {
+                Text(mode == .night
+                     ? "Alarms sound loud enough to wake you\(alarmHours)."
+                     : "For sitting at your desk or walking. Alerts only vibrate and show on the lock screen, at any time of day. No sound, and your volume is left alone.")
+            }
+
+            if mode == .day {
+                Section {
+                    CheckRow(ok: alarms.notificationsAllowed, title: "Notifications allowed",
+                             detail: "Needed for the lock-screen alert.")
+                    CheckRow(ok: true, title: "Vibrate only",
+                             detail: "Three taps, repeated every \(Int(AlarmController.buzzEvery)) s for \(Int(AlarmController.buzzFor / 60)) min or until you tap Got it. You can switch to Asleep while recording.")
+                    if !alarms.notificationsAllowed {
+                        Button("Allow alerts") { Task { await alarms.requestPermissions() } }
+                    }
+                } header: {
+                    Text("Before you start")
+                }
+            } else {
+                nightChecks
+            }
+
+            Section {
+                Button {
+                    session.start(mode: mode)
+                } label: {
+                    Label(mode == .night ? "Start night" : "Start day", systemImage: mode == .night ? "moon.fill" : "sun.max.fill")
+                        .font(.title2.bold())
+                        .frame(maxWidth: .infinity, minHeight: 64)
+                }
+                .buttonStyle(.borderedProminent)
+                .listRowInsets(EdgeInsets())
+                .disabled(ble.pairedID == nil)
+            } footer: {
+                VStack(alignment: .leading, spacing: 8) {
+                    if ble.pairedID == nil { Text("Pair your Polar H10 first.") }
+                    Text("Personal experiment. Not a medical device and not a substitute for medical care.")
+                    Button("Try a demo \(mode == .night ? "night" : "day") (8 synthetic minutes in about 25 seconds)") { session.startDemo(mode: mode) }
+                        .font(.footnote)
+                }
+            }
+        }
+        .navigationTitle(mode == .night ? "Tonight" : "Today")
+        .sheet(isPresented: $showConnect) { ConnectView() }
+        .onAppear {
+            // Suggest by the clock once: awake outside the alarm hours.
+            guard !suggested else { return }
+            suggested = true
+            mode = settings.detector.quietWindow.contains(Date().timeIntervalSince1970, timeZone: .current) ? .night : .day
+        }
+        .task {
+            UIDevice.current.isBatteryMonitoringEnabled = true
+            await alarms.preparePermissions()
+            if settings.app.walkStepsToStop > 0 { await session.walk.prepareAccess() }
+        }
+    }
+
+    private var walkDetail: String {
+        switch session.walk.access {
+        case .ready: "Heart alarms have no button: take your phone and walk. Leave the phone where you can grab it, not tied down by a short cable."
+        case .notAsked: "Allow Motion & Fitness when asked, or alarms stop with a tap instead."
+        case .denied: "Motion & Fitness is off for Sentinel (iOS Settings › Privacy & Security › Motion & Fitness), so alarms stop with a tap."
+        case .unsupported: "This phone can't count steps, so alarms stop with a tap."
+        }
+    }
+
+    /// ", from 22:00 to 08:00 (possible AFib …)" in the user's clock format; empty when all day.
+    private var alarmHours: String {
+        let w = settings.detector.quietWindow
+        guard w.startMinute != w.endMinute else { return "" }
+        func clock(_ minute: Int) -> String {
+            let d = Calendar.current.date(bySettingHour: minute / 60, minute: minute % 60, second: 0, of: Date()) ?? Date()
+            return d.formatted(date: .omitted, time: .shortened)
+        }
+        return ", from \(clock(w.startMinute)) to \(clock(w.endMinute)) (possible AFib and lost signal at any time)"
+    }
+
+    @ViewBuilder private var nightChecks: some View {
+        Section {
+            CheckRow(ok: alarms.notificationsAllowed, title: "Notifications allowed",
+                     detail: "Needed for the fallback alarm and the back-in-rhythm notice.")
+            if #available(iOS 26.0, *) {
+                CheckRow(ok: alarms.systemAlarmsAvailable, title: "System alarms allowed",
+                         detail: "Backup alarm if you sleep through Sentinel's own, or if it stops getting data (\(alarms.alarmKitState)).")
+            }
+            if settings.app.overrideVolume, settings.app.bedtimeVolume {
+                CheckRow(ok: true, title: "Volume goes to 100% when you start",
+                         detail: "With the phone locked iOS won't let the alarm turn it up, so Sentinel does it now and puts yours back when you stop. Alarms still start soft and reach full volume in \(Int(settings.app.alarmRampSeconds)) s, even with Silent or Sleep Focus on.")
+            } else if settings.app.overrideVolume {
+                CheckRow(ok: alarms.volume >= AlarmController.lowVolume, title: "Media volume up",
+                         detail: "With the phone locked the alarm can't turn the volume up, so it plays at your volume (now \(Int((alarms.volume * 100).rounded()))%).")
+            } else {
+                CheckRow(ok: alarms.mediaVolume >= 0.5, title: "Media volume at least half",
+                         detail: "The alarm plays at media volume (now \(Int(alarms.mediaVolume * 100))%).")
+            }
+            if settings.app.walkStepsToStop > 0 {
+                CheckRow(ok: session.walk.access == .ready, title: "Walk \(settings.app.walkStepsToStop) steps to stop an alarm",
+                         detail: walkDetail)
+            }
+            CheckRow(ok: UIDevice.current.batteryState != .unplugged, title: "Phone charging",
+                     detail: "A night of Bluetooth and ECG recording uses battery.")
+            if !alarms.notificationsAllowed || alarms.alarmKitState == "not asked" {
+                Button("Allow alerts") { Task { await alarms.requestPermissions() } }
+            }
+        } header: {
+            Text("Before bed")
+        }
+    }
+}
+
+struct StrapRow: View {
+    @Environment(PolarH10Client.self) private var ble
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "heart.circle.fill")
+                .font(.largeTitle)
+                .foregroundStyle(color)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(ble.deviceName ?? ble.pairedName ?? "No strap paired").font(.headline)
+                Text(status).font(.subheadline).foregroundStyle(.secondary)
+                if let msg = ble.statusMessage, ble.link != .connected {
+                    Text(msg).font(.caption).foregroundStyle(.orange)
+                }
+            }
+            Spacer()
+            if let b = ble.batteryPercent { Label("\(b)%", systemImage: "battery.75").font(.caption) }
+        }
+    }
+
+    private var status: String {
+        switch ble.link {
+        case .off: "Bluetooth unavailable"
+        case .idle: ble.pairedID == nil ? "Tap to pair" : "Not connected. Tap to connect."
+        case .connecting: "Connecting…"
+        case .connected: "Connected" + (ble.ecgStreaming ? " · ECG on" : "") + (ble.rssi.map { " · \($0) dBm" } ?? "")
+        case .reconnecting: "Lost connection, reconnecting…"
+        }
+    }
+
+    private var color: Color {
+        switch ble.link {
+        case .connected: .green
+        case .connecting, .reconnecting: .orange
+        default: .secondary
+        }
+    }
+}
+
+private struct CheckRow: View {
+    let ok: Bool
+    let title: String
+    let detail: String
+
+    var body: some View {
+        HStack(alignment: .top) {
+            Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(ok ? .green : .orange)
+            VStack(alignment: .leading) {
+                Text(title)
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+// MARK: - During the night
+
+private struct MonitorView: View {
+    @Environment(NightSession.self) private var session
+    @Environment(PolarH10Client.self) private var ble
+    @State private var confirmStop = false
+    @State private var lookBack = false
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 18) {
+                statusBar
+                modeSwitch
+                if let ep = session.snapshot.episode { episodeBanner(ep) }
+                warnings
+                heartRate
+                LiveECGView()
+                counts
+                Tachogram(beats: session.recentBeats)
+                    .frame(height: 150)
+                if session.sessionInfo != nil, !session.isDemo {
+                    Button { lookBack = true } label: {
+                        Label("Scroll back through tonight", systemImage: "clock.arrow.circlepath")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                }
+                recentEvents
+                Button(role: .destructive) { confirmStop = true } label: {
+                    Text("Stop recording").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .padding(.top, 8)
+            }
+            .padding()
+        }
+        .background(Color.black.ignoresSafeArea())
+        .foregroundStyle(Color(white: 0.75))
+        .confirmationDialog("Stop recording?", isPresented: $confirmStop, titleVisibility: .visible) {
+            Button("Stop recording", role: .destructive) { session.stop() }
+        }
+        .sheet(isPresented: $lookBack) {
+            if let info = session.sessionInfo { LookBackSheet(info: info) }
+        }
+        .task {
+            // Resumed mid-night after an update never passed the bedtime checks: ask here.
+            if session.mode == .night, session.settings.app.walkStepsToStop > 0 { await session.walk.prepareAccess() }
+        }
+    }
+
+    /// Asleep: alarms sound. Awake: alerts only vibrate. Switching to asleep turns the volume up
+    /// now, while the app is in front.
+    private var modeSwitch: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Picker("Mode", selection: Binding(get: { session.mode }, set: { session.setMode($0) })) {
+                Text("Asleep · alarm sound").tag(SessionMode.night)
+                Text("Awake · vibrate only").tag(SessionMode.day)
+            }
+            .pickerStyle(.segmented)
+            if session.mode == .day {
+                Text("Alerts vibrate at any time of day. Switch to Asleep before bed.").font(.caption)
+            }
+        }
+    }
+
+    private var statusBar: some View {
+        TimelineView(.periodic(from: .now, by: 5)) { ctx in
+            HStack {
+                Image(systemName: ble.link == .connected ? "dot.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash")
+                    .foregroundStyle(linkColor(now: ctx.date))
+                Text(linkText(now: ctx.date))
+                Spacer()
+                if let b = ble.batteryPercent { Text("Strap \(b)%") }
+                if let start = session.startedAt { Text(Format.duration(ctx.date.timeIntervalSince(start))) }
+            }
+            .font(.footnote)
+        }
+    }
+
+    private func linkText(now: Date) -> String {
+        if session.demoRunning { return "Demo" }
+        switch ble.link {
+        case .connected:
+            if let last = session.lastBeatAt, now.timeIntervalSince(last) > 15 {
+                return "Connected, no data for \(Int(now.timeIntervalSince(last))) s. Is another app using the strap?"
+            }
+            if session.sensorContact == false { return "Poor skin contact" }
+            return ble.ecgStreaming ? "Recording R-R + ECG" : "Recording R-R"
+        case .reconnecting, .connecting: return "Strap lost, reconnecting…"
+        default: return "Strap not connected"
+        }
+    }
+
+    private func linkColor(now: Date) -> Color {
+        if session.demoRunning { return .blue }
+        guard ble.link == .connected, let last = session.lastBeatAt, now.timeIntervalSince(last) < 15 else { return .orange }
+        return .green
+    }
+
+    private func episodeBanner(_ ep: AFibEpisode) -> some View {
+        TimelineView(.periodic(from: .now, by: 30)) { ctx in
+            let dur = ctx.date.timeIntervalSince1970 - ep.start
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Possible AFib for \(Format.duration(dur))").font(.title3.bold()).foregroundStyle(.red)
+                Text("Since \(Format.clock(ep.start))" + (ep.inProgressAtRecordingStart ? " (or earlier)" : ""))
+                if dur >= 12 * 3600 {
+                    Text("Reaches 24 hours at \(Date(timeIntervalSince1970: ep.start + 24 * 3600).formatted(date: .abbreviated, time: .shortened))")
+                        .foregroundStyle(.orange)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding()
+            .background(RoundedRectangle(cornerRadius: 12).fill(Color.red.opacity(0.15)))
+        }
+    }
+
+    @ViewBuilder private var warnings: some View {
+        if session.phoneBatteryWarning {
+            Label("Phone battery below 20%. Plug it in.", systemImage: "battery.25").foregroundStyle(.orange)
+        }
+        if session.snapshot.noisy {
+            Label("Noisy signal. Detection paused until it clears. Check the strap.", systemImage: "waveform.path.ecg")
+                .foregroundStyle(.orange)
+        }
+        if session.snapshot.signalLost {
+            Label("No data from the strap.", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
+        }
+        if !session.isDemo, session.mode == .night, session.alarms.volume < AlarmController.lowVolume {
+            // With the phone locked the alarm can't turn the volume up itself.
+            Button {
+                session.alarms.raiseVolumeForNight()
+            } label: {
+                Label("Volume is at \(Int((session.alarms.volume * 100).rounded()))%. Alarms may be too quiet to wake you. Tap to turn it up.",
+                      systemImage: "speaker.wave.1.fill")
+                    .multilineTextAlignment(.leading)
+            }
+            .foregroundStyle(.orange)
+        }
+    }
+
+    private var heartRate: some View {
+        VStack(spacing: 0) {
+            Text(session.snapshot.heartRateBpm.map { String(format: "%.0f", $0) } ?? session.deviceHeartRate.map(String.init) ?? "--")
+                .font(.system(size: 96, weight: .thin, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(Color(red: 1, green: 0.45, blue: 0.45).opacity(0.85))
+            Text("bpm").font(.caption)
+        }
+    }
+
+    private var counts: some View {
+        let s = session.snapshot
+        return Grid(horizontalSpacing: 24, verticalSpacing: 6) {
+            GridRow {
+                Text("")
+                Text("5 min").font(.caption)
+                Text("60 min").font(.caption)
+            }
+            GridRow {
+                Text("Early beats (PAC)").gridColumnAlignment(.leading)
+                Text("\(s.pacsLast5Min)").font(.title2.monospacedDigit())
+                Text("\(s.pacsLast60Min)").font(.title2.monospacedDigit())
+            }
+            GridRow {
+                Text("All extra beats").gridColumnAlignment(.leading)
+                Text("\(s.extraBeatsLast5Min)").font(.title2.monospacedDigit())
+                Text("\(s.extraBeatsLast60Min)").font(.title2.monospacedDigit())
+            }
+        }
+    }
+
+    private var recentEvents: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Recent events").font(.caption)
+            ForEach(session.recentEvents.filter { $0.type != "artifact" }.prefix(8), id: \.self) { e in
+                HStack(alignment: .top) {
+                    Text(Format.clock(e.t)).monospacedDigit()
+                    Text(EventStyle.label(e)).foregroundStyle(EventStyle.color(e))
+                    Spacer()
+                }
+                .font(.footnote)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Tonight's ECG and R-R so far, opened from the Record screen at the latest beat.
+private struct LookBackSheet: View {
+    let info: SessionInfo
+    @Environment(\.dismiss) private var dismiss
+    @State private var events: [EventRecord]?
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let events {
+                    // A few seconds back: the newest ECG reaches the phone after the strap's beats.
+                    ECGBrowserView(info: info, events: events, start: Date().timeIntervalSince1970 - 8)
+                } else {
+                    ProgressView("Loading…")
+                }
+            }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .task {
+            let url = SessionStore.folder(info).appendingPathComponent("events.csv")
+            events = await Task.detached { SessionLoader.readEvents(url) }.value
+        }
+    }
+}
+
+/// R-R intervals of the last few minutes, one dot per beat.
+struct Tachogram: View {
+    let beats: [RRInterval]
+    static let range = 300.0...1800.0
+
+    var body: some View {
+        Chart(beats, id: \.t) { b in
+            // Intervals beyond the scale are pinned to its edge as triangles rather than dropped.
+            let outside = b.ms > Self.range.upperBound || b.ms < Self.range.lowerBound
+            PointMark(x: .value("Time", b.date),
+                      y: .value("R-R (ms)", min(max(b.ms, Self.range.lowerBound), Self.range.upperBound)))
+                .symbol(outside ? .triangle : .circle)
+                .symbolSize(outside ? 40 : 10)
+                .foregroundStyle(outside ? Color.orange : Color(red: 1, green: 0.45, blue: 0.45).opacity(0.8))
+        }
+        .chartYScale(domain: Self.range)
+        .chartXAxis { AxisMarks(values: .stride(by: .minute)) { _ in AxisGridLine().foregroundStyle(.gray.opacity(0.3)) } }
+        .chartYAxis { AxisMarks(position: .leading, values: [500, 1000, 1500]) }
+    }
+}
+
+enum EventStyle {
+    static func label(_ e: EventRecord) -> String {
+        switch e.type {
+        case "extra_beat":
+            (e.detail.contains("shape=early_then_normal") ? "Odd-shaped early beat, then a normal one (counted once)"
+                : e.detail.contains("shape=between_beats") ? "Extra beat between two normal ones: the strap missed it, the ECG shows it"
+                : e.subtype == "PAC" ? "Early beat (PAC)" : "Hidden extra beat (probable PVC)") + checkSuffix(e.detail)
+        case "extra_beat_ruled_out": "Strap glitch: the ECG shows no extra beat (not counted)"
+        case "volume_low": "Phone volume turned down (\(e.detail.replacingOccurrences(of: "volume=", with: ""))): alarms quieter"
+        case "alarm": "ALARM: \(AlarmKind(rawValue: e.subtype)?.title ?? e.subtype). \(e.detail)"
+        case "alarm_suppressed": "Alarm held (\(e.detail.replacingOccurrences(of: "ecgUnreadable", with: "ECG unreadable, probably movement")))"
+        case "alarm_dismissed":
+            e.detail.contains("by=walked") ? "Alarm stopped: you walked \(Int(SessionLoader.value("steps", in: e.detail) ?? 0)) steps"
+                : e.detail.contains("by=escape") ? "Alarm stopped without walking (\(Int(SessionLoader.value("steps", in: e.detail) ?? 0)) steps)"
+                : "Alarm dismissed"
+        case "alarm_volume": "Alarm volume (\(e.detail))"
+        case "pause": pauseLabel(e.detail)
+        case "missed_beats":
+            "Strap skipped beats; ECG shows \(Int(SessionLoader.value("ecg_beats", in: e.detail) ?? 0)) there (not a pause)"
+        case "afib_onset": "Possible AFib began"
+        case "afib_end": "Back in normal rhythm"
+        case "afib_12h": "AFib past 12 hours"
+        case "irregular_run": "Irregular run (\(e.detail))"
+        case "note": "Note: \(e.detail)"
+        case "noise": "Noisy signal (\(e.detail))"
+        case "signal_lost": "Signal lost"
+        case "signal_restored": "Signal back"
+        case "low_rate": "Low heart rate"
+        case "strap_connected": "Strap connected"
+        case "strap_disconnected": "Strap disconnected"
+        case "session_start": e.detail.contains("mode=day") ? "Recording started (awake)" : "Recording started"
+        case "mode": e.subtype == "day" ? "Switched to awake: alerts vibrate only" : "Switched to asleep: alarms sound"
+        default: e.type.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+
+    private static func checkSuffix(_ detail: String) -> String {
+        if detail.contains("shape=between_beats") { return "" }
+        if detail.contains("check=ecg_confirmed") { return ", ECG confirmed" }
+        if detail.contains("check=ecg_unreadable") { return ", ECG unreadable (movement): not counted" }
+        return ""
+    }
+
+    private static func pauseLabel(_ detail: String) -> String {
+        let s = String(format: "%.1f s", (SessionLoader.value("duration_ms", in: detail) ?? 0) / 1000)
+        if detail.contains("check=ecg_confirmed") { return "Pause \(s) (ECG confirmed)" }
+        if detail.contains("check=ecg_unreadable") { return "Possible pause \(s) (ECG unreadable: movement)" }
+        if detail.contains("check=no_ecg") { return "Pause \(s) (strap only, no ECG to check)" }
+        return "Pause \(s)"
+    }
+
+    static func color(_ e: EventRecord) -> Color {
+        switch e.type {
+        case "alarm", "afib_onset", "signal_lost": .red
+        case "extra_beat": e.detail.contains("check=ecg_unreadable") ? .secondary : (e.subtype == "PAC" ? .orange : .purple)
+        case "volume_low": .orange
+        case "afib_end", "signal_restored": .green
+        case "note": .cyan
+        default: .secondary
+        }
+    }
+}

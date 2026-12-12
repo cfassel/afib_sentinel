@@ -1,0 +1,18 @@
+# Personal health recordings: never commit (also a `data` link at the top)
+*.zip
+data/
+/data
+
+# Your Apple developer team ID
+Config/Team.xcconfig
+
+# Xcode / SwiftPM
+build/
+DerivedData/
+.build/
+.swiftpm/
+*.xcuserstate
+xcuserdata/
+*.xcuserdatad/
+
+.DS_Store
