@@ -1,0 +1,2 @@
+# Keeps your Apple team ID out of commits once the strip-team filter is set up (see README).
+*.pbxproj filter=strip-team

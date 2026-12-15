@@ -17,10 +17,15 @@ on the phone: the app sends nothing anywhere unless you share a file.
 ## Put it on your iPhone
 
 1. Open `AFibSentinel.xcodeproj` in Xcode 26.
-2. Create `Config/Team.xcconfig` with one line, `DEVELOPMENT_TEAM = YOURTEAMID`. Git ignores this file, so your
-   ID stays out of the project. (Picking a Team under **Signing & Capabilities** also works, but writes the ID
-   into the project file.) Change the bundle identifier (`local.afibsentinel.app`) to something unique if Xcode
-   asks.
+2. Select the **AFibSentinel** target › **Signing & Capabilities** › pick your Team. Change the bundle
+   identifier (`local.afibsentinel.app`) to something unique if Xcode asks. To keep your team ID out of
+   your commits, run this once in the project folder:
+
+   ```bash
+   git config filter.strip-team.clean "sed '/DEVELOPMENT_TEAM = /d'"
+   git config filter.strip-team.smudge cat
+   git config filter.strip-team.required true
+   ```
 3. If signing fails on a free Apple account, delete the **Time Sensitive Notifications** capability.
    The system alarm (AlarmKit) doesn't need it; only the fallback notification does.
 4. Plug in the phone, pick it as the run destination and press Run. On the phone, allow

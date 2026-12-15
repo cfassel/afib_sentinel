@@ -3,9 +3,6 @@
 data/
 /data
 
-# Your Apple developer team ID
-Config/Team.xcconfig
-
 # Xcode / SwiftPM
 build/
 DerivedData/

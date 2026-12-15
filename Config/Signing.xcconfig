@@ -1,4 +1,0 @@
-// Reads your Apple developer team ID from Config/Team.xcconfig, which git ignores.
-// Create that file with one line:
-//   DEVELOPMENT_TEAM = YOURTEAMID
-#include? "Team.xcconfig"
