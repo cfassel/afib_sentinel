@@ -188,6 +188,8 @@ struct ECGBrowserView: View {
     /// both panels span the same width and their centre lines line up.
     private static let timeLabelHeight = 14.0
     private static let spans: [(seconds: Double, label: String)] = [(60, "1 min"), (300, "5 min"), (1800, "30 min"), (7200, "2 h")]
+    /// Heart rates marked on the R-R chart, spaced so their labels don't collide (120 would crowd 100 and 150).
+    private static let rateLines: [Double] = [40, 50, 60, 80, 100, 150]
 
     init(info: SessionInfo, events: [EventRecord], start: Double, focus: EventRecord? = nil) {
         self.events = events
@@ -247,12 +249,30 @@ struct ECGBrowserView: View {
     // MARK: - Header
 
     private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(clock(position)).font(.title2.monospacedDigit().weight(.semibold))
-            Spacer()
-            Text(model.shift(near: position) == nil ? "Lining up with beats…" : "25 mm/s · 10 mm/mV")
-                .font(.caption).foregroundStyle(.secondary)
+        VStack(spacing: 2) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(clock(position)).font(.title2.monospacedDigit().weight(.semibold))
+                Spacer()
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(heartRate.map { "\($0)" } ?? "–").font(.title2.monospacedDigit().weight(.semibold))
+                    Text("bpm").font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            HStack {
+                Text(model.shift(near: position) == nil ? "Lining up with beats…" : "25 mm/s · 10 mm/mV")
+                Spacer()
+                Text("average over the strip")
+            }
+            .font(.caption).foregroundStyle(.secondary)
         }
+    }
+
+    /// Heart rate over the 6-second strip, from the mean R-R interval of its beats.
+    private var heartRate: Int? {
+        let near = model.beats(from: position - Self.stripSeconds / 2, to: position + Self.stripSeconds / 2)
+        guard near.count >= 2 else { return nil }
+        let meanMs = near.reduce(0) { $0 + $1.ms } / Double(near.count)
+        return Int((60_000 / meanMs).rounded())
     }
 
     /// Dragging moves time by `seconds` per `width` points, so content follows the finger.
@@ -400,13 +420,26 @@ struct ECGBrowserView: View {
             gc.fill(Path(CGRect(x: a, y: top, width: max(1, b - a), height: plotH)), with: .color(.red.opacity(0.13)))
         }
 
+        // Scale labels, drawn last so dense dots don't hide them.
+        var scaleLabels: [(text: String, at: CGPoint, anchor: UnitPoint)] = []
+
         // ms grid, labelled just above each line at the left edge.
         var grid = Path()
         for v in [500.0, 1000.0, 1500.0] {
             grid.addLines([CGPoint(x: plotLeft, y: y(v)), CGPoint(x: size.width, y: y(v))])
-            gc.draw(Text(verbatim: "\(Int(v))").font(.system(size: 9).monospacedDigit()).foregroundStyle(labelColor),
-                    at: CGPoint(x: 5, y: y(v) - 1), anchor: .bottomLeading)
+            scaleLabels.append(("\(Int(v))", CGPoint(x: 5, y: y(v) - 1), .bottomLeading))
         }
+        // The same scale as heart rate (60000 / ms), labelled at the right edge. 40 and 60 bpm fall on
+        // the 1500 and 1000 ms lines; the other rates get a dashed line of their own.
+        var rateGrid = Path()
+        for bpm in Self.rateLines {
+            let ms = 60_000 / bpm
+            if ![1500.0, 1000.0].contains(ms) {
+                rateGrid.addLines([CGPoint(x: plotLeft, y: y(ms)), CGPoint(x: size.width, y: y(ms))])
+            }
+            scaleLabels.append(("\(Int(bpm)) bpm", CGPoint(x: size.width - 5, y: y(ms) - 1), .bottomTrailing))
+        }
+        gc.stroke(rateGrid, with: .color(.gray.opacity(0.25)), style: StrokeStyle(lineWidth: 0.5, dash: [2, 3]))
         // Clock grid, at round times that suit the span.
         let step: Double = switch chartSpan {
         case ..<120: 10
@@ -456,6 +489,14 @@ struct ECGBrowserView: View {
         gc.fill(normal, with: .color(trace.opacity(0.8)))
         gc.fill(outside, with: .color(.orange))
         gc.fill(inStrip, with: .color(.white))
+
+        for l in scaleLabels {
+            let text = gc.resolve(Text(verbatim: l.text).font(.system(size: 9).monospacedDigit()).foregroundStyle(labelColor))
+            let s = text.measure(in: size)
+            let box = CGRect(x: l.at.x - l.anchor.x * s.width, y: l.at.y - l.anchor.y * s.height, width: s.width, height: s.height)
+            gc.fill(Path(roundedRect: box.insetBy(dx: -2, dy: 0), cornerRadius: 2), with: .color(Color(white: 0.06).opacity(0.8)))
+            gc.draw(text, at: l.at, anchor: l.anchor)
+        }
     }
 
     private var spanPicker: some View {
