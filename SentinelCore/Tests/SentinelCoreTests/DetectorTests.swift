@@ -75,7 +75,7 @@ struct SyntheticDetectorTests {
         #expect(ev.alarms.contains { $0.kind == .burst })
     }
 
-    @Test("Higher-urgency alarm breaks through the early-warning cooldown")
+    @Test("A more urgent alarm takes over from the early warning")
     func escalation() {
         var g = SyntheticRR()
         g.sinus(bpm: 60, seconds: 300)
@@ -87,20 +87,47 @@ struct SyntheticDetectorTests {
         #expect(kinds.contains(.burst))
     }
 
-    @Test("Cooldown holds repeat alarms for 10 minutes, then lets them through")
-    func cooldown() {
+    @Test("No cooldown: once an alarm has stopped, the next trigger alarms again")
+    func noCooldown() {
         var g = SyntheticRR()
         g.sinus(bpm: 60, seconds: 300)
         func cluster() { for _ in 0..<3 { g.pac(bpm: 60); g.sinus(bpm: 60, seconds: 30) } }
-        cluster()                      // alarm
+        cluster()                      // alarm at the third
         g.sinus(bpm: 60, seconds: 120)
-        cluster()                      // within cooldown: suppressed
-        g.sinus(bpm: 60, seconds: 660)
-        cluster()                      // after cooldown: alarm again
+        cluster()                      // 2 minutes later: each one alarms again (4, 5, 6 in 10 min)
         g.sinus(bpm: 60, seconds: 60)
         let ev = run(g.samples)
-        #expect(ev.alarms.filter { $0.kind == .earlyWarning }.count == 2)
-        #expect(ev.contains { if case .alarmSuppressed(_, .cooldown) = $0 { true } else { false } })
+        #expect(ev.alarms.filter { $0.kind == .earlyWarning }.count == 4)
+        #expect(!ev.contains { if case .alarmSuppressed = $0 { true } else { false } })
+    }
+
+    @Test("Triggers while an alarm sounds extend it; a worse one takes over; after it stops the next one alarms")
+    func extendWhileSounding() {
+        var g = SyntheticRR()
+        g.sinus(bpm: 60, seconds: 300)
+        for _ in 0..<3 { g.pac(bpm: 60); g.sinus(bpm: 60, seconds: 30) }   // early warning
+        g.pac(bpm: 60); g.sinus(bpm: 60, seconds: 70)                       // a 4th while it sounds
+        for _ in 0..<4 { g.pac(bpm: 60); g.sinus(bpm: 60, seconds: 8) }     // burst while it sounds
+        g.sinus(bpm: 60, seconds: 120)
+        let stopAt = g.samples.last!.t
+        g.pac(bpm: 60); g.sinus(bpm: 60, seconds: 30)                       // after it was stopped
+
+        var d = RhythmDetector(config: DetectorConfig(), timeZone: pacific)
+        d.assumedAlarmSeconds = nil   // like the app: sounds until stopped
+        var ev: [DetectorEvent] = []
+        var stopped = false
+        for b in g.samples {
+            if !stopped, b.t > stopAt { d.acknowledgeAlarm(at: stopAt); stopped = true }
+            ev += d.process(b)
+        }
+        let kinds = ev.alarms.map(\.kind)
+        #expect(kinds.first == .earlyWarning)
+        // The 4th early beat only extends it; the burst takes it over.
+        #expect(ev.contains { if case .alarmExtended(let a) = $0 { a.kind == .earlyWarning } else { false } })
+        #expect(kinds.filter { $0 == .burst }.count == 1)
+        // Stopped: the next early beat (still 3+ in 10 min) alarms again.
+        #expect(ev.alarms.contains { $0.t > stopAt && $0.kind == .earlyWarning })
+        #expect(!ev.alarms.contains { $0.t > g.samples.first!.t + 300 + 100 && $0.t < stopAt && $0.kind == .earlyWarning })
     }
 
     @Test("Alarms outside the quiet window are logged, not sounded")

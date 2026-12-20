@@ -6,7 +6,6 @@ import SwiftUI
 /// Otherwise one deliberate tap.
 struct AlarmView: View {
     let alarm: AlarmTrigger
-    var cooldownMinutes = 10
     /// Awake (vibrate-only) alert: says what happened rather than "Get up and walk".
     var awake = false
     /// Steps toward stopping the alarm; nil when the button stops it.
@@ -100,8 +99,8 @@ struct AlarmView: View {
     }
 
     private var footer: String {
-        if awake { return "Alerts pause for \(cooldownMinutes) min after you dismiss. A worse alert still gets through. Felt it? Add a note on the Notes tab." }
-        if walk != nil { return "Alarms then pause for \(cooldownMinutes) min. A worse alarm still gets through." }
-        return "Alarms pause for \(cooldownMinutes) min after you dismiss. A worse alarm still gets through."
+        if awake { return "Felt it? Add a note on the Notes tab." }
+        if alarm.kind == .signalLost { return "Sentinel keeps recording once the strap is back." }
+        return "New extra beats keep this alarm going. Once it stops, the next one sounds it again if you're lying down or still, and buzzes once if you're up and walking."
     }
 }

@@ -100,6 +100,8 @@ nonisolated enum SessionLoader {
         try rr.write(to: folder.appendingPathComponent("rr.csv"), atomically: true, encoding: .utf8)
 
         var detector = RhythmDetector(config: config, timeZone: tz)
+        // Same as the replay tool: each alarm taken to be walked off after 45 s.
+        detector.assumedAlarmSeconds = 45
         // Same path as the replay tool, including the final check of pauses still being held.
         let events = detector.replay(beats: beats)
 

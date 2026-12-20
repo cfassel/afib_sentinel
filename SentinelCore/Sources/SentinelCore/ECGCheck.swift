@@ -539,17 +539,25 @@ public enum ECGImport {
 }
 
 extension RhythmDetector {
-    /// Feeds R-R beats and ECG through the detector in time order, as they would have arrived live.
+    /// Feeds R-R beats, ECG and accelerometer through the detector in time order, as they would have arrived live.
     public mutating func replay(beats: [RRInterval], ecgTimes: [Double] = [], ecgMicrovolts: [Int32] = [],
+                                accTimes: [Double] = [], accSamples: [PolarPMD.ACCSample] = [],
                                 chunk: Int = 73) -> [DetectorEvent] {
         var out: [DetectorEvent] = []
-        var e = 0
+        var e = 0, a = 0
         for b in beats {
             // ECG up to this beat (plus the usual ~0.5 s of BLE batching) is on hand when it's processed.
             while e < ecgTimes.count, ecgTimes[e] <= b.t + 0.5 {
                 let end = min(ecgTimes.count, e + chunk)
                 out += processECG(times: Array(ecgTimes[e..<end]), microvolts: Array(ecgMicrovolts[e..<end]))
                 e = end
+            }
+            // So is the accelerometer, which arrives in frames of about a second.
+            if a < accTimes.count, accTimes[a] <= b.t {
+                var end = a
+                while end < accTimes.count, accTimes[end] <= b.t { end += 1 }
+                processACC(times: Array(accTimes[a..<end]), samples: Array(accSamples[a..<end]))
+                a = end
             }
             out += process(b)
         }

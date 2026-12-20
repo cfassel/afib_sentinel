@@ -16,7 +16,16 @@ enum Recordings {
         var samples: [RRInterval] = []
         for d in days { samples += try RRImport.read(url: rr(d)) }
         samples.sort { $0.t < $1.t }
-        return run(samples)
+        var d = detector()
+        return samples.flatMap { d.process($0) }
+    }
+
+    /// A detector as the replay tool sets it up: asleep, each alarm walked off after about 45 s
+    /// (triggers meanwhile extend it). No accelerometer in these, so every other trigger alarms.
+    static func detector(_ config: DetectorConfig = DetectorConfig()) -> RhythmDetector {
+        var d = RhythmDetector(config: config, timeZone: pacific)
+        d.assumedAlarmSeconds = 45
+        return d
     }
 
     /// Unix time of a Pacific (UTC-8) wall-clock time in December 2026.
@@ -47,7 +56,9 @@ struct RealRecordingTests {
 
         let burst = try #require(alarms.first { $0.kind == .burst })
         #expect(abs(burst.t - Recordings.at(6, "23:25:52")) < 10)
-        #expect(alarms.filter { $0.kind == .burst }.count == 1)
+        // No cooldown: it sounds again each time the last alarm has been walked off, but only in the
+        // run-up to the onset.
+        #expect(alarms.filter { $0.kind == .burst }.allSatisfy { $0.t >= burst.t && $0.t <= Recordings.at(6, "23:29:10") })
 
         let onset = try #require(ev.onsets.first)
         #expect(abs(onset.start - Recordings.at(6, "23:28:30")) < 30)
@@ -108,7 +119,7 @@ struct RealPauseTests {
             uv += e.microvolts
         }
         try #require(!times.isEmpty)
-        var d = RhythmDetector(config: DetectorConfig(), timeZone: pacific)
+        var d = Recordings.detector()
         let ev = d.replay(beats: beats, ecgTimes: times, ecgMicrovolts: uv)
 
         // The strap reports beats ~7.5 s after the ECG by the end of the night (two Bluetooth hiccups
@@ -128,10 +139,12 @@ struct RealPauseTests {
         // Most "couplets" are one odd-shaped beat then a normal one, counted once: that drops the
         // 4:08 early warning and the 5:17 burst alarm (2 extra beats in 60 s, not 4).
         #expect(ev.extraBeats.filter { $0.shape == .earlyThenNormal }.count >= 10)
-        var strapOnly = RhythmDetector(config: DetectorConfig(), timeZone: pacific)
+        var strapOnly = Recordings.detector()
         let rr = strapOnly.replay(beats: beats)
-        #expect(rr.alarms.count == 10)
-        #expect(ev.alarms.count == 8)
+        // No cooldown: each trigger once the last alarm was walked off sounds again (with the old
+        // 10-minute cooldown it was 10 and 8). The ECG still drops 5 of the strap's.
+        #expect(rr.alarms.count == 22)
+        #expect(ev.alarms.count == 17)
         #expect(!ev.alarms.contains { $0.kind == .burst && abs($0.t - Recordings.at(10, "05:17:36")) < 60 })
         #expect(!ev.alarms.contains { abs($0.t - Recordings.at(10, "04:08:51")) < 60 })
         // 2:36:42 came straight after a 4 s jump in the beat clock, so even without ECG it's ignored.
@@ -163,7 +176,7 @@ struct RealPauseTests {
             times += e.times
             uv += e.microvolts
         }
-        var d = RhythmDetector(config: DetectorConfig(), timeZone: pacific)
+        var d = Recordings.detector()
         let ev = d.replay(beats: beats, ecgTimes: times, ecgMicrovolts: uv)
         // The strap reported 1065, 1163, 1020 ms around it; the ECG shows a wide beat 562 ms after the
         // first (23:18:33.44 on the ECG clock, 23:18:35.8 on the strap's, which runs 2.4 s behind).
@@ -187,7 +200,7 @@ struct RealPauseTests {
             times += e.times
             uv += e.microvolts
         }
-        var d = RhythmDetector(config: DetectorConfig(), timeZone: pacific)
+        var d = Recordings.detector()
         let ev = d.replay(beats: beats, ecgTimes: times, ecgMicrovolts: uv)
         // The ECG must not change any alarm: same early warning, burst and AFib onset as without it.
         let without = try Recordings.replay("06")

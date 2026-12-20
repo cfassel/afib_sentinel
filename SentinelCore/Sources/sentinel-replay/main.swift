@@ -3,11 +3,15 @@ import SentinelCore
 
 // Replays recorded R-R CSVs through the detector and prints what it would have done.
 //
-//   swift run sentinel-replay <rr.csv> [more.csv ...] [ecg.csv ...] [--from HH:MM] [--to HH:MM]
+//   swift run sentinel-replay <rr.csv> [more.csv ...] [ecg.csv ...] [acc.csv] [--from HH:MM] [--to HH:MM]
 //                             [--beats] [--suppressed] [--events-csv out.csv] [--tz America/Los_Angeles]
+//                             [--config settings.json] [--awake] [--alarm-seconds 45]
 //
 // Several files are concatenated in time order (e.g. Dec 6 + Dec 7 for one continuous episode).
 // ECG files (t_utc_ms + uv columns) are recognised by their header and used to check pauses and extra beats.
+// acc.csv (t_utc_ms,x_mg,...) tells whether the wearer was up and walking, which turns an alarm into one buzz.
+// Alarms are taken to sound for --alarm-seconds (walking 40 steps took 26–89 s on the phone), and
+// triggers meanwhile extend them. --config reads detector settings as JSON (missing keys keep defaults).
 
 var files: [String] = []
 var from: Int?
@@ -16,6 +20,9 @@ var showBeats = false
 var showSuppressed = false
 var eventsCSV: String?
 var tzOverride: TimeZone?
+var configPath: String?
+var awake = false
+var alarmSeconds = 45.0
 
 var args = CommandLine.arguments.dropFirst().makeIterator()
 func hhmm(_ s: String?) -> Int? {
@@ -30,8 +37,11 @@ while let a = args.next() {
     case "--suppressed": showSuppressed = true
     case "--events-csv": eventsCSV = args.next()
     case "--tz": tzOverride = args.next().flatMap(TimeZone.init(identifier:))
+    case "--config": configPath = args.next()
+    case "--awake": awake = true
+    case "--alarm-seconds": alarmSeconds = args.next().flatMap(Double.init) ?? alarmSeconds
     case "-h", "--help":
-        print("usage: sentinel-replay <rr.csv>... [--from HH:MM] [--to HH:MM] [--beats] [--suppressed] [--events-csv out.csv] [--tz ID]")
+        print("usage: sentinel-replay <rr.csv>... [ecg.csv ...] [acc.csv] [--from HH:MM] [--to HH:MM] [--beats] [--suppressed] [--events-csv out.csv] [--tz ID] [--config settings.json] [--awake] [--alarm-seconds S]")
         exit(0)
     default: files.append(a)
     }
@@ -43,10 +53,16 @@ guard !files.isEmpty else {
 
 var samples: [RRInterval] = []
 var ecgParts: [(times: [Double], microvolts: [Int32])] = []
+var accParts: [(times: [Double], samples: [PolarPMD.ACCSample])] = []
 var tz = tzOverride
 for f in files {
     let url = URL(fileURLWithPath: f)
-    let text = try String(contentsOf: url, encoding: .utf8)
+    let data = try Data(contentsOf: url)
+    if ACCFiles.looksLikeACC(Substring(String(decoding: data.prefix(64), as: UTF8.self))) {
+        accParts.append(ACCFiles.parse(data))
+        continue
+    }
+    let text = String(decoding: data, as: UTF8.self)
     if ECGImport.looksLikeECG(text[...]) {
         ecgParts.append(ECGImport.parse(text))
         continue
@@ -58,6 +74,9 @@ samples.sort { $0.t < $1.t }
 ecgParts.sort { ($0.times.first ?? 0) < ($1.times.first ?? 0) }
 let ecgTimes = ecgParts.flatMap(\.times)
 let ecgMicrovolts = ecgParts.flatMap(\.microvolts)
+accParts.sort { ($0.times.first ?? 0) < ($1.times.first ?? 0) }
+let accTimes = accParts.flatMap(\.times)
+let accSamples = accParts.flatMap(\.samples)
 let timeZone = tz ?? .current
 
 let fmt = DateFormatter()
@@ -78,12 +97,20 @@ func dur(_ s: Double) -> String {
 
 guard let first = samples.first, let last = samples.last else { print("No beats found."); exit(1) }
 print("Replaying \(samples.count) beats, \(when(first.t)) – \(when(last.t)) (\(timeZone.identifier))"
-      + (ecgTimes.isEmpty ? "" : ", ECG \(when(ecgTimes.first!)) – \(when(ecgTimes.last!))") + "\n")
+      + (ecgTimes.isEmpty ? "" : ", ECG \(when(ecgTimes.first!)) – \(when(ecgTimes.last!))")
+      + (accTimes.isEmpty ? ", no accelerometer (every trigger alarms)" : ", accelerometer \(when(accTimes.first!)) – \(when(accTimes.last!))")
+      + (awake ? ", awake" : ", asleep") + String(format: ", alarms last %.0f s", alarmSeconds) + "\n")
 
-var detector = RhythmDetector(config: DetectorConfig(), timeZone: timeZone)
+// Like the app, alarm at any time of day.
+var replayConfig = DetectorConfig()
+if let configPath { replayConfig = DetectorConfig.decodeMerged(from: try Data(contentsOf: URL(fileURLWithPath: configPath))) }
+replayConfig.quietWindow = .allDay
+var detector = RhythmDetector(config: replayConfig, timeZone: timeZone)
+detector.asleep = !awake
+detector.assumedAlarmSeconds = alarmSeconds
 var all: [DetectorEvent] = []
 let started = Date()
-all = detector.replay(beats: samples, ecgTimes: ecgTimes, ecgMicrovolts: ecgMicrovolts)
+all = detector.replay(beats: samples, ecgTimes: ecgTimes, ecgMicrovolts: ecgMicrovolts, accTimes: accTimes, accSamples: accSamples)
 let elapsed = Date().timeIntervalSince(started)
 
 var noiseSeconds = 0.0
@@ -116,10 +143,16 @@ for e in all {
         print(String(format: "  %@  %-10@ %-12@ rr %4.0f  prev %4.0f  next %4.0f  RULED OUT: the ECG shows no extra beat",
                      when(b.t), b.kind.rawValue, b.shape.rawValue, b.rrMs, b.prevMs, b.nextMs))
     case .alarm(let a):
-        print("🔔 \(when(a.t))  ALARM \(a.kind.title): \(a.reason)" + (a.heartRateBpm.map { String(format: ", HR %.0f", $0) } ?? ""))
+        print("🔔 \(when(a.t))  ALARM \(a.kind.title): \(a.reason)" + (a.heartRateBpm.map { String(format: ", HR %.0f", $0) } ?? "")
+              + (a.activity.map { " [\($0.rawValue)]" } ?? ""))
+    case .alarmSuppressed(let a, .walking):
+        print("📳 \(when(a.t))  buzz only, up and walking: \(a.kind.title): \(a.reason)")
     case .alarmSuppressed(let a, let why):
         guard showSuppressed else { continue }
-        print("   \(when(a.t))  (suppressed, \(why.rawValue)) \(a.kind.title): \(a.reason)")
+        print("   \(when(a.t))  (held, \(why.rawValue)) \(a.kind.title): \(a.reason)")
+    case .alarmExtended(let a):
+        guard showSuppressed else { continue }
+        print("   \(when(a.t))  (alarm already sounding) \(a.kind.title): \(a.reason)")
     case .afibOnset(let ep):
         print("💔 \(when(ep.start))  AFIB ONSET (confirmed \(when(ep.confirmedAt)))" + (ep.inProgressAtRecordingStart ? " — already in progress when recording began" : ""))
     case .afibLongEpisode(let ep):

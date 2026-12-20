@@ -42,7 +42,7 @@ private struct PreflightView: View {
                 .pickerStyle(.segmented)
             } footer: {
                 Text(mode == .night
-                     ? "Alarms sound loud enough to wake you\(alarmHours)."
+                     ? "Alarms sound loud enough to wake you, at any time of day."
                      : "For sitting at your desk or walking. Alerts only vibrate and show on the lock screen, at any time of day. No sound, and your volume is left alone.")
             }
 
@@ -85,7 +85,7 @@ private struct PreflightView: View {
         .navigationTitle(mode == .night ? "Tonight" : "Today")
         .sheet(isPresented: $showConnect) { ConnectView() }
         .onAppear {
-            // Suggest by the clock once: awake outside the alarm hours.
+            // Suggest by the clock once: asleep during the hours set in Settings, awake outside them.
             guard !suggested else { return }
             suggested = true
             mode = settings.detector.quietWindow.contains(Date().timeIntervalSince1970, timeZone: .current) ? .night : .day
@@ -104,17 +104,6 @@ private struct PreflightView: View {
         case .denied: "Motion & Fitness is off for Sentinel (iOS Settings › Privacy & Security › Motion & Fitness), so alarms stop with a tap."
         case .unsupported: "This phone can't count steps, so alarms stop with a tap."
         }
-    }
-
-    /// ", from 22:00 to 08:00 (possible AFib …)" in the user's clock format; empty when all day.
-    private var alarmHours: String {
-        let w = settings.detector.quietWindow
-        guard w.startMinute != w.endMinute else { return "" }
-        func clock(_ minute: Int) -> String {
-            let d = Calendar.current.date(bySettingHour: minute / 60, minute: minute % 60, second: 0, of: Date()) ?? Date()
-            return d.formatted(date: .omitted, time: .shortened)
-        }
-        return ", from \(clock(w.startMinute)) to \(clock(w.endMinute)) (possible AFib and lost signal at any time)"
     }
 
     @ViewBuilder private var nightChecks: some View {
@@ -449,7 +438,10 @@ enum EventStyle {
         case "extra_beat_ruled_out": "Strap glitch: the ECG shows no extra beat (not counted)"
         case "volume_low": "Phone volume turned down (\(e.detail.replacingOccurrences(of: "volume=", with: ""))): alarms quieter"
         case "alarm": "ALARM: \(AlarmKind(rawValue: e.subtype)?.title ?? e.subtype). \(e.detail)"
-        case "alarm_suppressed": "Alarm held (\(e.detail.replacingOccurrences(of: "ecgUnreadable", with: "ECG unreadable, probably movement")))"
+        case "alarm_suppressed":
+            e.detail.hasPrefix("walking: ") ? "Buzz only, you were up and walking (\(e.detail.dropFirst(9)))"
+                : "Alarm held (\(e.detail.replacingOccurrences(of: "ecgUnreadable", with: "ECG unreadable, probably movement")))"
+        case "alarm_extended": "Alarm kept going (\(e.detail))"
         case "alarm_dismissed":
             e.detail.contains("by=walked") ? "Alarm stopped: you walked \(Int(SessionLoader.value("steps", in: e.detail) ?? 0)) steps"
                 : e.detail.contains("by=escape") ? "Alarm stopped without walking (\(Int(SessionLoader.value("steps", in: e.detail) ?? 0)) steps)"

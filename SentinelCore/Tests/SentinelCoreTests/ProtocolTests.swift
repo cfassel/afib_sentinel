@@ -142,11 +142,17 @@ struct ProtocolTests {
 
     @Test("Saved settings missing newer keys fall back to defaults")
     func configMerge() throws {
-        let partial = #"{"prematurity":0.25,"cooldownSeconds":300}"#.data(using: .utf8)!
+        let partial = #"{"prematurity":0.25,"burstCount":5}"#.data(using: .utf8)!
         let c = DetectorConfig.decodeMerged(from: partial)
         #expect(c.prematurity == 0.25)
-        #expect(c.cooldownSeconds == 300)
+        #expect(c.burstCount == 5)
         #expect(c.earlyWarningCount == 3)
+    }
+
+    @Test("Saved settings from before the cooldown was removed still load")
+    func configWithRemovedKey() throws {
+        let old = #"{"prematurity":0.22,"cooldownSeconds":600}"#.data(using: .utf8)!
+        #expect(DetectorConfig.decodeMerged(from: old).prematurity == 0.22)
     }
 
     @Test("Reads inner tape R-R exports")

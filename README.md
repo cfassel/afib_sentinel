@@ -55,6 +55,13 @@ down with the phone locked (the app can't turn it back up then). If no steps rea
 tap, and so does everything if Motion & Fitness is off. `alarm_dismissed` events record how: `by=walked`,
 `by=escape` or `by=tap`, with the step count.
 
+There's no cooldown. While an alarm sounds, new triggers keep it going (`alarm_extended`), and a more urgent
+one takes it over. Once it has stopped, the strap's accelerometer decides what the next trigger does when
+you're asleep: lying down, or upright but still, it sounds the full alarm again; already up and walking, it
+buzzes once and shows a lock-screen notice instead (`alarm_suppressed` with `walking:`). Walking means the
+torso upright and moving for most of the last 12 s, so standing still and then moving as the extra beat
+comes still sounds the alarm. With no accelerometer data, every trigger sounds.
+
 ## Looking back
 
 History › a recording › **Browse ECG** (or **Scroll back through tonight** on the Record tab while
@@ -65,7 +72,7 @@ red shading is possible AFib, and ticks along the top mark what ‹ and › jump
 
 ## Daytime recording
 
-Pick **Awake** on the Record tab (it's suggested outside the alarm hours), or switch to it while recording.
+Pick **Awake** on the Record tab (it's suggested outside the hours set in Settings), or switch to it while recording.
 Awake alerts only vibrate: three taps, repeated every 10 s for 2 minutes or until dismissed, plus a
 lock-screen notice with a silent sound so it vibrates too. Nothing plays, the volume isn't touched, other
 apps' audio keeps going, and no AlarmKit alarm is set (they always ring). Alerts come at any time of day.
@@ -87,9 +94,15 @@ Add ECG files (any CSV with `t_utc_ms` and `uv` columns, e.g. `../data/2026-12-0
 intervals and extra beats against the ECG the way the app does live. The strap reports each R-R interval
 seconds after the ECG shows the beat, so the detector first lines the two up by matching R-R patterns.
 
-`sentinel-replay` prints every alarm, episode and noisy stretch it would have produced. Add `--beats` to list
-each flagged beat, `--suppressed` to see alarms held back by cooldown or the quiet window, and
-`--events-csv out.csv` to save them. The real-recording tests run only when `data/` is present.
+Add `acc.csv` too and alarms while you were up and walking become buzzes (📳), as on the phone asleep
+(`--awake` replays an awake recording). Each alarm is taken to sound for 45 s, about how long walking it off
+takes (`--alarm-seconds`), and triggers meanwhile extend it. `--config settings.json` reads detector
+settings as JSON, e.g. `{"earlyWarningCount":2,"earlyWarningWindowSeconds":480}` to match the phone.
+
+`sentinel-replay` prints every alarm, buzz, episode and noisy stretch it would have produced. Add `--beats` to
+list each flagged beat, `--suppressed` to see alarms held back by an unreadable ECG or extended while one was
+already sounding, and `--events-csv out.csv` to save them. The real-recording tests run only when `data/` is
+present.
 
 ## Known limits
 
@@ -115,5 +128,8 @@ each flagged beat, `--suppressed` to see alarms held back by cooldown or the qui
 - Walk to stop works on the phone, but counting with the phone locked hasn't been checked separately. The
   simulator has no step counter; test there with simulated walking (`-fakeSteps`, `-fakeStepsDelay`, `-walkEscapeAfter` launch
   arguments, debug builds only).
+- Walking vs lying or still comes from fixed thresholds on the strap's accelerometer (torso within 35° of
+  upright, 50 mg of wobble), checked against every alarm on the Dec 10–20 recordings but tuned on Dec 18
+  and Dec 20. Buzzes and extended alarms are logged at most once a minute per alarm kind.
 - Not built yet: the position alert, the night report PDF, sleep stages,
   iCloud backup.

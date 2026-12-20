@@ -43,13 +43,12 @@ struct SettingsView: View {
                         Text("Early beat: at least \(Int(store.detector.prematurity * 100))% shorter than baseline")
                         Slider(value: $store.detector.prematurity, in: 0.15...0.30, step: 0.01)
                     }
-                    MinutesStepper(title: "Cooldown after dismiss", seconds: $store.detector.cooldownSeconds, range: 1...60)
-                    TimeOfDayPicker(title: "Alarms from", minute: $store.detector.quietWindow.startMinute)
+                    TimeOfDayPicker(title: "Suggest Asleep from", minute: $store.detector.quietWindow.startMinute)
                     TimeOfDayPicker(title: "until", minute: $store.detector.quietWindow.endMinute)
                 } header: {
                     Text("Sensitivity and timing")
                 } footer: {
-                    Text("Asleep: outside these hours events are logged but no alarm sounds (except possible AFib and lost signal). Same start and end means all day. Awake recordings alert at any time, by vibration only.")
+                    Text("The Record tab suggests Asleep between these times and Awake outside them. Either way, alarms come at any time of day: Asleep ones sound, Awake ones only vibrate.")
                 }
 
                 Section {
@@ -93,7 +92,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Recording")
                 } footer: {
-                    Text("ECG is needed to check pauses and extra beats; the accelerometer will drive the position alert. Paper scale draws the live ECG at 10 mm/mV on a 1 mm grid, so beat sizes compare like a printed ECG; off fits each 5 s to the strip's height.")
+                    Text("ECG is needed to check pauses and extra beats. The accelerometer turns an alarm into one buzz when you're already up and walking (off: every alarm sounds), and will drive the position alert. Paper scale draws the live ECG at 10 mm/mV on a 1 mm grid, so beat sizes compare like a printed ECG; off fits each 5 s to the strip's height.")
                 }
 
                 Section {

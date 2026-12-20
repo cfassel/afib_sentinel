@@ -16,8 +16,7 @@ struct RootView: View {
         }
         .fullScreenCover(isPresented: .constant(session.activeAlarm != nil)) {
             if let alarm = session.activeAlarm {
-                AlarmView(alarm: alarm, cooldownMinutes: Int(session.settings.detector.cooldownSeconds / 60),
-                          awake: session.mode == .day, walk: session.walkProgress,
+                AlarmView(alarm: alarm, awake: session.mode == .day, walk: session.walkProgress,
                           walkUnavailable: session.walkUnavailable) {
                     session.dismissAlarm(by: session.walkProgress != nil ? .escape : .tap)
                 }

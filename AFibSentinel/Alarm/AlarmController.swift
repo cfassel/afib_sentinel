@@ -300,6 +300,14 @@ final class AlarmController {
         }
     }
 
+    /// Asleep but already up and walking: one buzz and a lock-screen notice instead of the alarm.
+    /// The notice's silent sound makes it vibrate the locked phone (and a paired Apple Watch) too.
+    func nudge(_ trigger: AlarmTrigger) {
+        AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+        notify(id: "walking", title: trigger.kind.title,
+               body: "\(trigger.reason). You're up and walking, so no alarm.", level: .timeSensitive, sound: Self.buzzSound)
+    }
+
     /// Awake: vibration and a lock-screen notice only. The audio session, volume and other apps'
     /// sound are left alone, and no system alarm is raised.
     private func buzz(_ trigger: AlarmTrigger) {

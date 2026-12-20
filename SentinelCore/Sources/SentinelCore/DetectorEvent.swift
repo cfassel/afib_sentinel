@@ -55,7 +55,7 @@ public enum AlarmKind: String, Codable, Sendable, CaseIterable {
     case lowRate
     case signalLost
 
-    /// Higher-urgency alarms break through the cooldown left by lower ones.
+    /// A more urgent trigger while an alarm sounds takes it over (its title and sound).
     public var severity: Int {
         switch self {
         case .lowRate: 0
@@ -85,11 +85,14 @@ public struct AlarmTrigger: Codable, Sendable, Hashable {
     public var heartRateBpm: Double?
     /// The last 60 seconds of R-R intervals.
     public var recentRR: [RRInterval]
+    /// What the strap's accelerometer showed the wearer doing (nil in logs from before it was judged).
+    public var activity: Activity?
 }
 
 public enum SuppressionReason: String, Codable, Sendable {
-    case cooldown
     case outsideQuietWindow
+    /// Asleep, but already up and walking (the strap's accelerometer): the app vibrates once instead.
+    case walking
     /// Movement swamped the ECG, so the strap's beat times can't be trusted (handling the strap).
     case ecgUnreadable
 }
@@ -121,6 +124,8 @@ public enum DetectorEvent: Sendable, Hashable {
     case irregularRun(start: Double, end: Double, changes: Int)
     case alarm(AlarmTrigger)
     case alarmSuppressed(AlarmTrigger, SuppressionReason)
+    /// A trigger while an alarm is already sounding: it keeps that alarm going rather than starting over.
+    case alarmExtended(AlarmTrigger)
     case afibOnset(AFibEpisode)
     case afibLongEpisode(AFibEpisode)
     case afibEnd(AFibEpisode)
@@ -136,7 +141,7 @@ public enum DetectorEvent: Sendable, Hashable {
         case .ectopic(let b), .ectopicRuledOut(let b): b.t
         case .artifact(let t, _), .pause(let t, _, _), .missedBeats(let t, _, _): t
         case .irregularRun(let start, _, _), .noise(let start, _): start
-        case .alarm(let a), .alarmSuppressed(let a, _): a.t
+        case .alarm(let a), .alarmSuppressed(let a, _), .alarmExtended(let a): a.t
         case .afibOnset(let e), .afibLongEpisode(let e): e.confirmedAt
         case .afibEnd(let e): e.end ?? e.confirmedAt
         case .lowRate(let t, _, _), .signalLost(let t, _), .signalRestored(let t, _), .rateChange(let t, _): t
@@ -186,6 +191,8 @@ extension DetectorEvent {
             return EventRecord(t: a.t, type: "alarm", subtype: a.kind.rawValue, heartRateBpm: a.heartRateBpm, detail: a.reason)
         case .alarmSuppressed(let a, let why):
             return EventRecord(t: a.t, type: "alarm_suppressed", subtype: a.kind.rawValue, heartRateBpm: a.heartRateBpm, detail: "\(why.rawValue): \(a.reason)")
+        case .alarmExtended(let a):
+            return EventRecord(t: a.t, type: "alarm_extended", subtype: a.kind.rawValue, heartRateBpm: a.heartRateBpm, detail: a.reason)
         case .afibOnset(let e):
             return EventRecord(t: e.start, type: "afib_onset", detail: String(format: "confirmed_at=%.3f in_progress_at_start=%@", e.confirmedAt, e.inProgressAtRecordingStart ? "true" : "false"))
         case .afibLongEpisode(let e):

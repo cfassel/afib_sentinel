@@ -70,8 +70,9 @@ public struct DetectorConfig: Codable, Sendable, Equatable {
 
     public var afibOnsetAlarmEnabled = true
 
-    /// No repeat alarm of the same or lower urgency for this long after one is dismissed.
-    public var cooldownSeconds: Double = 600
+    // No cooldown: asleep, every trigger sounds the alarm unless you're already up and walking
+    // (RhythmDetector.raise). A 10-minute cooldown held the alarm at 2:40 am on Dec 18 as AFib began.
+
     /// Alarms (other than AFib onset and lost signal) only sound inside this window.
     public var quietWindow = DailyWindow(startMinute: 22 * 60, endMinute: 8 * 60)
 

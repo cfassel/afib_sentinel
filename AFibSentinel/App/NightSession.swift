@@ -131,6 +131,7 @@ final class NightSession {
         var d = RhythmDetector(config: detectorConfig(), timeZone: .current)
         d.arm(at: Date().timeIntervalSince1970)
         detector = d
+        configureDetectorMode()
         beatClock.reset()
         ecgClock.reset()
         accClock.reset()
@@ -171,10 +172,19 @@ final class NightSession {
         ble.connectPaired()
     }
 
-    /// The detector settings for this session: awake (and the demo) alert at any time of day.
+    /// Asleep, the detector holds an alarm for one buzz when you're already up and walking, and an
+    /// alarm sounds until stopped (triggers meanwhile extend it). Awake, alerts buzz for 2 minutes, so
+    /// a trigger after that buzzes again even if the alert is still on screen.
+    private func configureDetectorMode() {
+        detector?.asleep = mode == .night
+        detector?.assumedAlarmSeconds = mode == .day ? AlarmController.buzzFor : nil
+    }
+
+    /// The detector settings for this session. Alarms (asleep) and alerts (awake) come at any time
+    /// of day: the hours in Settings only pick which mode the Record tab suggests.
     private func detectorConfig() -> DetectorConfig {
         var c = settings.detector
-        if mode == .day || isDemo { c.quietWindow = .allDay }
+        c.quietWindow = .allDay
         return c
     }
 
@@ -185,6 +195,7 @@ final class NightSession {
         mode = newMode
         configureAlarms()
         detector?.config = detectorConfig()
+        configureDetectorMode()
         if !isDemo {
             if newMode == .night, settings.app.overrideVolume, settings.app.bedtimeVolume {
                 alarms.raiseVolumeForNight()
@@ -301,6 +312,8 @@ final class NightSession {
         let times = accClock.sampleTimes(lastSensorNs: f.sensorTimestampNs, count: f.samples.count,
                                          sampleRate: Double(PolarH10Client.accSampleRate))
         recorder.writeACC(times: times, samples: f.samples)
+        // Asleep, an alarm turns into one buzz if the strap shows you already up and walking.
+        detector?.processACC(times: times, samples: f.samples)
     }
 
     private func linkChanged(_ link: PolarH10Client.Link) {
@@ -361,6 +374,9 @@ final class NightSession {
                     alarms.walkGoal = walk.state == .counting ? goal : 0
                     alarms.sound(a)
                 }
+            case .alarmSuppressed(let a, .walking):
+                // Asleep but already up and walking, which is what the alarm would ask for.
+                alarms.nudge(a)
             case .afibOnset(let ep):
                 recorder?.update { $0.afibEpisodes += 1 }
                 if ep.inProgressAtRecordingStart {

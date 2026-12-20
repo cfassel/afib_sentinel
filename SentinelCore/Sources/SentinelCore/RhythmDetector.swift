@@ -28,6 +28,13 @@ public struct DetectorSnapshot: Sendable, Equatable {
 public struct RhythmDetector: Sendable {
     public var config: DetectorConfig
     public let timeZone: TimeZone
+    /// Asleep, an alarm sounds unless the wearer is already up and walking. Awake, every alarm goes
+    /// to the app, which only vibrates.
+    public var asleep = true
+    /// How long a sounding alarm is taken to last when nothing reports it stopped. Nil: until
+    /// `acknowledgeAlarm(at:)` (the app, asleep). 0 (the default): it stops the moment it fires,
+    /// so every trigger is an alarm of its own (tests). Replays use about how long walking it off takes.
+    public var assumedAlarmSeconds: Double? = 0
 
     private enum BeatClass { case unknown, normal, premature, pendingRun, postEctopic, hidden, other }
 
@@ -66,8 +73,10 @@ public struct RhythmDetector: Sendable {
     // Counting and alarms
     private var pacTimes: [Double] = []
     private var extraTimes: [Double] = []
-    private var lastAlarmAck = -Double.infinity
-    private var lastAlarmSeverity = -1
+    /// The heart alarm now sounding: when it started and how urgent it is.
+    private var sounding: (since: Double, severity: Int)?
+    /// Posture and walking, from the strap's accelerometer.
+    private var motion = MotionTracker()
     private var recent = TimeWindow(span: 60)
     private var lowRateSince: Double?
     private var lowRateLogged = false
@@ -125,8 +134,16 @@ public struct RhythmDetector: Sendable {
         return []
     }
 
-    /// Restarts the alarm cooldown from the moment the user dismissed an alarm.
-    public mutating func acknowledgeAlarm(at t: Double) { lastAlarmAck = max(lastAlarmAck, t) }
+    /// The sounding alarm was stopped (walked off or tapped): the next trigger starts a new one.
+    public mutating func acknowledgeAlarm(at t: Double) { sounding = nil }
+
+    /// Accelerometer samples (seconds, milli-g) from the strap: whether the wearer is up and walking.
+    public mutating func processACC(times: [Double], samples: [PolarPMD.ACCSample]) {
+        motion.append(times: times, samples: samples)
+    }
+
+    /// What the accelerometer shows the wearer doing over the 12 s up to `t`.
+    public func activity(at t: Double) -> Activity { motion.activity(at: t) }
 
     // MARK: - Input
 
@@ -806,26 +823,34 @@ public struct RhythmDetector: Sendable {
             let beats = recent.active.filter { $0.t >= t - 10 }
             return beats.isEmpty ? nil : 60_000 / Stats.mean(beats.map(\.ms))
         }()
-        let trigger = AlarmTrigger(t: t, kind: kind, reason: reason, heartRateBpm: hr, recentRR: Array(recent.active))
+        let activity = motion.activity(at: t)
+        let trigger = AlarmTrigger(t: t, kind: kind, reason: reason, heartRateBpm: hr, recentRR: Array(recent.active),
+                                   activity: activity)
         let gated = kind != .afibOnset && kind != .signalLost
-        // Log at most one suppression per alarm kind per minute.
-        func suppressed(_ why: SuppressionReason) -> [DetectorEvent] {
+        // Log at most one held or extending trigger per alarm kind per minute.
+        func limited(_ e: DetectorEvent) -> [DetectorEvent] {
             if let last = lastSuppressionLogged[kind], t - last < 60 { return [] }
             lastSuppressionLogged[kind] = t
-            return [.alarmSuppressed(trigger, why)]
+            return [e]
         }
         if gated, !config.quietWindow.contains(t, timeZone: timeZone) {
-            return suppressed(.outsideQuietWindow)
+            return limited(.alarmSuppressed(trigger, .outsideQuietWindow))
         }
-        if kind != .signalLost, t - lastAlarmAck < config.cooldownSeconds, kind.severity <= lastAlarmSeverity {
-            return suppressed(.cooldown)
+        if ecgSwamped { return limited(.alarmSuppressed(trigger, .ecgUnreadable)) }
+        // Heart alarms sound until stopped. A lost signal always gets its own alarm (and gives way to a
+        // heart alarm), and a low rate only chimes.
+        guard kind != .signalLost, kind != .lowRate else { return [.alarm(trigger)] }
+        if let s = sounding, let d = assumedAlarmSeconds, t - s.since >= d { sounding = nil }
+        if let s = sounding {
+            // Already sounding: the trigger keeps it going. A more urgent one takes it over.
+            guard kind.severity > s.severity else { return limited(.alarmExtended(trigger)) }
+            sounding = (s.since, kind.severity)
+            return [.alarm(trigger)]
         }
-        if ecgSwamped { return suppressed(.ecgUnreadable) }
-        if kind != .signalLost {
-            // Replay and tests treat the alarm as dismissed when it fires; the app calls acknowledgeAlarm(at:).
-            lastAlarmAck = t
-            lastAlarmSeverity = kind.severity
-        }
+        // No cooldown. Asleep, every trigger sounds the alarm, unless you're already up and walking,
+        // which is what the alarm asks for: then the app vibrates once.
+        if asleep, activity == .walking { return limited(.alarmSuppressed(trigger, .walking)) }
+        sounding = (t, kind.severity)
         return [.alarm(trigger)]
     }
 
