@@ -135,11 +135,13 @@ let elapsed = Date().timeIntervalSince(started)
 var noiseSeconds = 0.0
 var pacs = 0, hidden = 0, between = 0, couplets = 0, runs = 0, pauses = 0, missed = 0, artifacts = 0
 var checks: [BeatCheck: Int] = [:]
-var ruledOut = 0
+var ruledOut = 0, unconfirmed = 0, uncounted = 0
 for e in all {
     switch e {
     case .ectopic(let b):
         checks[b.check, default: 0] += 1
+        if b.confidence == .unconfirmed { unconfirmed += 1 }
+        if !b.counted { uncounted += 1 }
         if b.kind == .pac { pacs += 1 } else { hidden += 1 }
         if b.shape == .betweenBeats { between += 1 }
         if b.shape == .couplet, b.runIndex == 1 { couplets += 1 }
@@ -156,7 +158,8 @@ for e in all {
         guard showBeats else { continue }
         print(String(format: "  %@  %-10@ %-12@ rr %4.0f  prev %4.0f  next %4.0f  base %4.0f  (%.2f)  %@",
                      when(b.t), b.kind.rawValue, b.shape.rawValue, b.rrMs, b.prevMs, b.nextMs, b.baselineMs, b.prematurity,
-                     b.check == .ecgUnreadable ? "ECG unreadable, not counted" : b.check.rawValue))
+                     b.check == .ecgUnreadable ? (b.counted ? "unconfirmed: ECG unreadable" + (b.moving ? " (movement)" : "") : "ECG unreadable, not counted")
+                         : b.check == .noECG ? "unconfirmed: no ECG" : b.check.rawValue))
     case .ectopicRuledOut(let b):
         guard showBeats else { continue }
         print(String(format: "  %@  %-10@ %-12@ rr %4.0f  prev %4.0f  next %4.0f  RULED OUT: %@",
@@ -214,8 +217,9 @@ for e in all {
 }
 
 if !ecgTimes.isEmpty {
-    print("\nECG check of extra beats: \(checks[.ecgConfirmed] ?? 0) confirmed, \(ruledOut) ruled out (strap glitches), "
-          + "\(checks[.ecgUnreadable] ?? 0) unreadable (not counted), \(checks[.noECG] ?? 0) without ECG to check.")
+    print("\nECG check of extra beats: \(checks[.ecgConfirmed] ?? 0) confirmed, \(ruledOut) ruled out (strap glitches or movement), "
+          + "\(checks[.ecgUnreadable] ?? 0) unreadable, \(checks[.noECG] ?? 0) without ECG to check. Counted unconfirmed (timing alone): "
+          + "\(unconfirmed); logged but not counted: \(uncounted).")
 }
 if let ep = detector.currentEpisode {
     print("💔 AFib still in progress at end of data: \(dur(last.t - ep.start)) since \(when(ep.start))")

@@ -130,9 +130,11 @@ struct RealPauseTests {
         // 2:38:20: the strap's 3,857 ms interval lies inside movement artifact, so it can't be confirmed.
         #expect(!ev.pauses.contains { $0.check == .ecgConfirmed })
         #expect(ev.pauses.allSatisfy { $0.check == .ecgUnreadable })
-        // 2:38:15: the strap's "early beat" during that movement isn't counted.
-        let glitch = try #require(ev.extraBeats.first { abs($0.t - Recordings.at(10, "02:38:15")) < 1 })
-        #expect(glitch.check == .ecgUnreadable)
+        // 2:38:15: the strap's "early beat" during that movement (390 ms, then 1,436: the next beat on
+        // schedule) is ruled out as movement.
+        #expect(!ev.extraBeats.contains { abs($0.t - Recordings.at(10, "02:38:15")) < 1 })
+        let glitch = try #require(ev.ruledOut.first { abs($0.t - Recordings.at(10, "02:38:15")) < 1 })
+        #expect(glitch.check == .artifact)
 
         // Every other extra beat is in the ECG.
         #expect(ev.extraBeats.filter { $0.check == .ecgConfirmed }.count >= 45)

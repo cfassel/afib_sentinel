@@ -36,7 +36,7 @@ struct RealMotionArtifactTests {
     func phoneCall() throws {
         let ev = try replay(Self.night18, day: 17, from: "22:20:00", to: "22:43:00", earlyWarning: (3, 8))
         let window = Recordings.at(17, "22:40:00")...Recordings.at(17, "22:42:00")
-        #expect(!ev.extraBeats.contains { window.contains($0.t) && $0.check != .ecgUnreadable })
+        #expect(!ev.extraBeats.contains { window.contains($0.t) && $0.counted })
         let artifacts = ev.ruledOut.filter { window.contains($0.t) && $0.check == .artifact }
         #expect(artifacts.count == 2)
         #expect(artifacts.allSatisfy { $0.moving })

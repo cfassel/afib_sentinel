@@ -111,7 +111,7 @@ nonisolated enum SessionLoader {
         for e in events {
             let r = e.record
             switch e {
-            case .ectopic(let b) where b.check != .ecgUnreadable: b.kind == .pac ? (info.pacs += 1) : (info.hiddenBeats += 1)
+            case .ectopic(let b) where b.counted: b.kind == .pac ? (info.pacs += 1) : (info.hiddenBeats += 1)
             case .alarm: info.alarms += 1
             case .afibOnset: info.afibEpisodes += 1
             case .afibEnd(let ep): info.afibSeconds += (ep.end ?? ep.start) - ep.start

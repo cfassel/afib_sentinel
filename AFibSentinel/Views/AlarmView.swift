@@ -164,8 +164,13 @@ private struct AlarmBeatsView: View {
                     ForEach(rr, id: \.t) { b in
                         LineMark(x: .value("t", b.date), y: .value("ms", b.ms)).foregroundStyle(.white.opacity(0.6))
                     }
-                    ForEach(marked, id: \.t) { b in
+                    ForEach(marked(.confirmed), id: \.t) { b in
                         PointMark(x: .value("t", b.date), y: .value("ms", b.ms)).foregroundStyle(.yellow).symbolSize(60)
+                    }
+                    // Counted on timing alone: a ring.
+                    ForEach(marked(.unconfirmed), id: \.t) { b in
+                        PointMark(x: .value("t", b.date), y: .value("ms", b.ms))
+                            .symbol { Circle().strokeBorder(.yellow, lineWidth: 2).frame(width: 10, height: 10) }
                     }
                 }
                 .chartXAxis(.hidden)
@@ -178,17 +183,24 @@ private struct AlarmBeatsView: View {
                 Text(list).font(.caption.monospacedDigit()).opacity(0.85)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+                if beats.contains(where: { $0.confidence == .unconfirmed }) {
+                    Text("? unconfirmed: early by its timing, but the ECG couldn't check it").font(.caption2).opacity(0.75)
+                }
             }
         }
     }
 
-    /// Intervals ending at a beat behind the alarm.
-    private var marked: [RRInterval] { rr.filter { r in beats.contains { abs($0.t - r.t) < 0.5 } } }
+    /// Intervals ending at a beat behind the alarm, confirmed by the ECG (or older beats without a
+    /// confidence) or unconfirmed.
+    private func marked(_ confidence: BeatConfidence) -> [RRInterval] {
+        rr.filter { r in beats.contains { abs($0.t - r.t) < 0.5 && ($0.confidence ?? .confirmed) == confidence } }
+    }
 
     private var list: String {
         beats.suffix(5).map { b in
             let time = Date(timeIntervalSince1970: b.t).formatted(date: .omitted, time: .standard)
-            let item = b.couplingPercent.map { String(format: "%@ %.0f%%", time, $0) } ?? time
+            let item = (b.couplingPercent.map { String(format: "%@ %.0f%%", time, $0) } ?? time)
+                + (b.confidence == .unconfirmed ? "?" : "")
             // Non-breaking spaces keep a beat's time and percentage on one line; lines break between beats.
             return item.replacingOccurrences(of: " ", with: "\u{00A0}")
         }.joined(separator: " · ")

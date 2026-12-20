@@ -22,7 +22,8 @@ public enum PauseVerdict: Equatable, Sendable {
 public enum BeatCheck: String, Sendable, Codable, Hashable {
     /// The ECG shows a beat where the strap put each one.
     case ecgConfirmed = "ecg_confirmed"
-    /// Noise or movement in the ECG hides it: not counted towards alarms.
+    /// Noise or movement in the ECG hides it. An early beat still counts, as unconfirmed (timing alone),
+    /// unless the next beat lands on schedule; a doubled interval doesn't.
     case ecgUnreadable = "ecg_unreadable"
     /// No ECG to check against (not streaming, or not yet lined up with the strap).
     case noECG = "no_ecg"

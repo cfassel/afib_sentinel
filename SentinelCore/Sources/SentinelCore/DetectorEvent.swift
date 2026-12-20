@@ -24,6 +24,15 @@ public enum EctopicShape: String, Codable, Sendable {
     case betweenBeats = "between_beats"
 }
 
+/// How sure a counted extra beat is.
+public enum BeatConfidence: String, Codable, Sendable, Hashable {
+    /// The ECG was readable and shows the beat.
+    case confirmed
+    /// The R-R timing says early, but the ECG couldn't check it (unreadable, usually movement, or not
+    /// streaming). Timing alone is enough to act on, so it counts.
+    case unconfirmed
+}
+
 public struct EctopicBeat: Codable, Sendable, Hashable {
     /// Estimated time of the extra beat.
     public var t: Double
@@ -37,8 +46,11 @@ public struct EctopicBeat: Codable, Sendable, Hashable {
     /// Position in a couplet/run (1-based) and its length; 1/1 for isolated beats.
     public var runIndex: Int
     public var runLength: Int
-    /// How the ECG backed it up (only beats it confirmed, or that had no ECG to check, count towards alarms).
+    /// How the ECG backed it up.
     public var check: BeatCheck = .noECG
+    /// Set when it counts towards the counts and alarms: confirmed by the ECG, or unconfirmed (timing
+    /// only). nil: logged only (a doubled interval the ECG couldn't check, like a beat the strap dropped).
+    public var confidence: BeatConfidence?
     /// Found only in the ECG: ms from the previous beat to this one.
     public var couplingMs: Double?
     /// Found only in the ECG: its shape against the recent normal beats ("normal", "different", "unknown").
@@ -54,6 +66,8 @@ public struct EctopicBeat: Codable, Sendable, Hashable {
     public var prematurity: Double { rrMs / baselineMs }
     /// The interval ending at it as a percentage of the one before.
     public var couplingPercent: Double { prevMs > 0 ? 100 * rrMs / prevMs : 100 }
+    /// Counted towards the 5- and 60-minute counts and the alarms.
+    public var counted: Bool { confidence != nil }
 }
 
 /// A beat behind an alarm, for showing why it went off.
@@ -62,11 +76,13 @@ public struct AlarmBeat: Codable, Sendable, Hashable {
     public var kind: EctopicKind
     /// Its interval as a percentage of the one before.
     public var couplingPercent: Double?
+    public var confidence: BeatConfidence?
 
-    public init(t: Double, kind: EctopicKind, couplingPercent: Double?) {
+    public init(t: Double, kind: EctopicKind, couplingPercent: Double?, confidence: BeatConfidence? = nil) {
         self.t = t
         self.kind = kind
         self.couplingPercent = couplingPercent
+        self.confidence = confidence
     }
 }
 
@@ -219,7 +235,8 @@ extension DetectorEvent {
         }
         switch self {
         case .ectopic(let b):
-            return EventRecord(t: b.t, type: "extra_beat", subtype: b.kind.rawValue, detail: beatDetail(b) + " check=\(b.check.rawValue)")
+            return EventRecord(t: b.t, type: "extra_beat", subtype: b.kind.rawValue,
+                               detail: beatDetail(b) + " check=\(b.check.rawValue)" + (b.confidence.map { " confidence=\($0.rawValue)" } ?? ""))
         case .ectopicRuledOut(let b):
             return EventRecord(t: b.t, type: "extra_beat_ruled_out", subtype: b.kind.rawValue,
                                detail: beatDetail(b) + (b.check == .artifact ? " check=artifact" : " check=ecg_refuted"))

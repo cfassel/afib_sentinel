@@ -408,8 +408,8 @@ final class NightSession {
             log(e.record)
             switch e {
             case .ectopic(let b):
-                // Beats the ECG couldn't check (movement) are logged but kept out of the counts too.
-                guard b.check != .ecgUnreadable else { break }
+                // Confirmed and unconfirmed beats count; a doubled interval the ECG couldn't check is only logged.
+                guard b.counted else { break }
                 recorder?.update { b.kind == .pac ? ($0.pacs += 1) : ($0.hiddenBeats += 1) }
             case .alarm(let a):
                 recorder?.writeAlarm(a)

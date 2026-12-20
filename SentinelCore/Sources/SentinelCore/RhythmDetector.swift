@@ -9,6 +9,8 @@ public struct DetectorSnapshot: Sendable, Equatable {
     public var pacsLast60Min = 0
     public var extraBeatsLast5Min = 0
     public var extraBeatsLast60Min = 0
+    /// Of the last hour's extra beats, those counted on timing alone (the ECG couldn't check them).
+    public var unconfirmedLast60Min = 0
     public var episode: AFibEpisode?
     public var windowCV: Double?
     public var windowRMSSD: Double?
@@ -80,8 +82,9 @@ public struct RhythmDetector: Sendable {
 
     // Counting and alarms
     /// The last hour's early beats (with their weight towards the alarm) and extra beats of any kind.
-    private var pacs: [(t: Double, weight: Double, coupling: Double)] = []
-    private var extras: [(t: Double, kind: EctopicKind, coupling: Double)] = []
+    typealias PACRecord = (t: Double, weight: Double, coupling: Double, confidence: BeatConfidence?)
+    private var pacs: [PACRecord] = []
+    private var extras: [(t: Double, kind: EctopicKind, coupling: Double, confidence: BeatConfidence?)] = []
     /// The last 15 minutes of valid intervals, whether each came in clean rhythm (not noisy, not in AFib),
     /// and the times of extra beats: for HRV.
     private var nnLog: [(t: Double, ms: Double, clean: Bool, inAF: Bool)] = []
@@ -118,8 +121,19 @@ public struct RhythmDetector: Sendable {
 
     // ECG, when streaming: pauses and extra beats are checked against it
     private var ecg = ECGWindow(keepSeconds: 150)
-    /// Strap beat time minus ECG time for the same beat (the strap reports beats late).
+    /// Strap beat time minus ECG time for the same beat (the strap reports beats late), for the latest
+    /// beats: ones stamped before the beat clock last eased back map by `offset(at:)`.
     public private(set) var ecgOffset: Double?
+    /// The app's beat clock eases the strap timeline back (steps shorter than their R-R values) when it
+    /// runs ahead of the Bluetooth receive time, and every easing shifts the strap against the ECG by the
+    /// same amount (Dec 20, 11:57–11:58: 0.92 s over a minute, while early beats came; the shift was
+    /// re-measured only ~40 beats later, so their ECG checks looked in the wrong place on a clean trace).
+    /// Strap times from which the timeline had been eased back by `total` s in all, oldest first.
+    private var easing: [(t: Double, total: Double)] = []
+    /// The total before the oldest kept entry.
+    private var easingBase = 0.0
+    /// The last strap time taken in, for spotting easing.
+    private var lastIntake: Double?
     private var offsetCandidate: Double?
     private var alignBeats: [RRInterval] = []
     private var beatsSinceAlign = 0
@@ -234,6 +248,7 @@ public struct RhythmDetector: Sendable {
     /// for beats the strap never reported and split at them (Dec 18, 00:30: the strap's 1,961 ms is a
     /// beat 508 ms in and 1,441 ms after); without a clean ECG it goes in as reported.
     public mutating func process(_ s: RRInterval) -> [DetectorEvent] {
+        trackEasing(s)
         var ev: [DetectorEvent] = []
         if let h = held {
             held = nil
@@ -243,10 +258,9 @@ public struct RhythmDetector: Sendable {
     }
 
     private mutating func reconcile(_ s: RRInterval, waitIfNotYet: Bool) -> [DetectorEvent] {
-        guard let off = ecgOffset, !noisy, let last = lastBeat, s.t > last else { return processBeat(s) }
+        guard let end = ecgTime(s.t), !noisy, let last = lastBeat, s.t > last else { return processBeat(s) }
         let usual = baseline.median ?? (recent.active.isEmpty ? nil : Stats.median(recent.active.map(\.ms)))
         guard let ref = usual, s.ms >= 1.5 * ref, s.ms <= 8000 else { return processBeat(s) }
-        let end = s.t - off
         switch ecg.missedQRS(from: end - s.ms / 1000, to: end) {
         case .notYet where waitIfNotYet:
             held = s
@@ -301,7 +315,7 @@ public struct RhythmDetector: Sendable {
     /// The strap's accelerometer shows movement within a second of the beat at strap time `t` (the
     /// accelerometer runs on the ECG's clock).
     private func moving(at t: Double) -> Bool {
-        guard let off = ecgOffset, let w = motion.wobble(around: t - off) else { return false }
+        guard let at = ecgTime(t), let w = motion.wobble(around: at) else { return false }
         return w >= Self.movingWobble
     }
 
@@ -423,6 +437,37 @@ public struct RhythmDetector: Sendable {
 
     // MARK: - Lining the strap up with the ECG
 
+    /// A beat stamped closer to the one before than its own R-R value: the beat clock eased the timeline
+    /// back by the difference, so the strap-to-ECG shift moves with it.
+    private mutating func trackEasing(_ s: RRInterval) {
+        defer { lastIntake = max(lastIntake ?? s.t, s.t) }
+        guard let last = lastIntake, s.t > last else { return }
+        let step = s.t - last - s.ms / 1000
+        // The clock shortens a step by at most 10%; anything bigger isn't easing.
+        guard step < -0.003, step > -0.3 * s.ms / 1000 else { return }
+        easing.append((s.t, easedNow + step))
+        ecgOffset? += step
+        offsetCandidate? += step
+        while let first = easing.first, first.t < s.t - 3 * 3600 {
+            easingBase = first.total
+            easing.removeFirst()
+        }
+    }
+
+    /// How far the timeline had been eased back, in all, when the beat at strap time `t` was stamped.
+    private func eased(at t: Double) -> Double {
+        for e in easing.reversed() where e.t <= t { return e.total }
+        return easingBase
+    }
+
+    private var easedNow: Double { easing.last?.total ?? easingBase }
+
+    /// Strap minus ECG time for the beat stamped at strap time `t`.
+    private func offset(at t: Double) -> Double? { ecgOffset.map { $0 - easedNow + eased(at: t) } }
+
+    /// The ECG time of the beat stamped at strap time `t` (nil until the strap is lined up with the ECG).
+    private func ecgTime(_ t: Double) -> Double? { offset(at: t).map { t - $0 } }
+
     private mutating func resetAlignment() {
         ecgOffset = nil
         offsetCandidate = nil
@@ -437,7 +482,9 @@ public struct RhythmDetector: Sendable {
         beatsSinceAlign += 1
         guard beatsSinceAlign >= 20, alignBeats.count >= 20, ecg.lastSampleTime != nil else { return }
         beatsSinceAlign = 0
-        let found = ecg.offsetCandidates(beats: alignBeats)
+        // All on the latest beats' footing, so one shift fits them however the clock eased meanwhile.
+        let latest = easedNow
+        let found = ecg.offsetCandidates(beats: alignBeats.map { RRInterval(t: $0.t - eased(at: $0.t) + latest, ms: $0.ms) })
         guard let best = found.first, Double(best.matched) >= 0.6 * Double(alignBeats.count) else { return }
         // Steady rhythm can match one beat off nearly as well: stay with the current shift if it still fits.
         if let current = ecgOffset, let near = found.first(where: { abs($0.offset - current) < 0.15 }),
@@ -462,21 +509,21 @@ public struct RhythmDetector: Sendable {
     /// and the second just like them: one extra beat, after which a normal beat came early
     /// (Dec 10: 12 of 15 couplets, each a small odd beat then a normal one ~0.65 s later).
     private func ecgShowsOneExtraBeat(first: RRInterval, second: RRInterval) -> Bool {
-        guard let off = ecgOffset else { return false }
-        let normals = alignBeats.filter { $0.t < first.t - 0.2 }.suffix(8).map { $0.t - off }
+        guard let a = ecgTime(first.t), let b = ecgTime(second.t) else { return false }
+        let normals = alignBeats.filter { $0.t < first.t - 0.2 }.suffix(8).compactMap { ecgTime($0.t) }
         guard normals.count >= 4 else { return false }
-        return ecg.shape(at: first.t - off, comparedWith: normals) == .different
-            && ecg.shape(at: second.t - off, comparedWith: normals) == .normal
+        return ecg.shape(at: a, comparedWith: normals) == .different
+            && ecg.shape(at: b, comparedWith: normals) == .normal
     }
 
     /// An extra beat the ECG shows inside the strap interval `c`, which the strap never reported.
     /// Returns its time on the strap's clock and its shape against the recent normal beats.
     private func ecgBeatBetween(_ c: RRInterval) -> (t: Double, shape: ECGWindow.Shape, offset: Double)? {
-        guard let off = ecgOffset else { return nil }
+        guard let off = offset(at: c.t) else { return nil }
         let end = c.t - off
         let found = ecg.checkBeatBetween(start: end - c.ms / 1000, end: end)
         guard found.verdict == .confirmed, let at = found.at else { return nil }
-        let normals = alignBeats.filter { $0.t < c.t - c.ms / 1000 - 0.2 }.suffix(8).map { $0.t - off }
+        let normals = alignBeats.filter { $0.t < c.t - c.ms / 1000 - 0.2 }.suffix(8).compactMap { ecgTime($0.t) }
         return (at + off, normals.count >= 4 ? ecg.shape(at: at, comparedWith: normals) : .unknown, off)
     }
 
@@ -489,10 +536,10 @@ public struct RhythmDetector: Sendable {
 
     /// Checks beat `s` for a P wave and, in steady rhythm outside AFib, adds it to the template.
     private mutating func checkPWave(_ s: RRInterval) {
-        guard let off = ecgOffset, !noisy else { return pWaves.record(t: s.t, .unknown) }
+        guard let at = ecgTime(s.t), !noisy else { return pWaves.record(t: s.t, .unknown) }
         // At fast rates the previous beat's T wave (QT about 0.4 √RR) reaches 300 ms before this R peak.
         let rr = s.ms / 1000
-        guard rr >= 0.3 + max(0.3, 0.4 * rr.squareRoot()), let found = ecg.preBeatSegments(near: s.t - off) else {
+        guard rr >= 0.3 + max(0.3, 0.4 * rr.squareRoot()), let found = ecg.preBeatSegments(near: at) else {
             return pWaves.record(t: s.t, .unknown)
         }
         let p = pWaves.check(found.segments)
@@ -534,20 +581,21 @@ public struct RhythmDetector: Sendable {
 
     /// The beat at strap time `t` against the recent normal beats, in the ECG.
     private func ecgShape(at t: Double) -> ECGWindow.Shape {
-        guard let off = ecgOffset else { return .unknown }
-        let normals = alignBeats.filter { $0.t < t - 1 }.suffix(8).map { $0.t - off }
-        return normals.count >= 4 ? ecg.shape(at: t - off, comparedWith: normals) : .unknown
+        guard let at = ecgTime(t) else { return .unknown }
+        let normals = alignBeats.filter { $0.t < t - 1 }.suffix(8).compactMap { ecgTime($0.t) }
+        return normals.count >= 4 ? ecg.shape(at: at, comparedWith: normals) : .unknown
     }
 
     /// Checks an extra beat against the ECG, using the strap's own beat times shifted onto the ECG clock.
     private func ecgVerdict(for beat: EctopicBeat) -> BeatVerdict {
-        guard let off = ecgOffset else { return .noECG }
+        guard ecgOffset != nil else { return .noECG }
+        // Neighbours placed by the R-R values, which the easing never changes.
         switch beat.kind {
         case .pac:
-            let early = beat.t - off
+            guard let early = ecgTime(beat.t) else { return .noECG }
             return ecg.checkEarlyBeat(previous: early - beat.rrMs / 1000, early: early, next: early + beat.nextMs / 1000)
         case .hiddenBeat:
-            let end = beat.t + beat.rrMs / 2000 - off
+            guard let end = ecgTime(beat.t + beat.rrMs / 2000) else { return .noECG }
             return ecg.checkHiddenBeat(start: end - beat.rrMs / 1000, end: end)
         }
     }
@@ -555,12 +603,14 @@ public struct RhythmDetector: Sendable {
     private mutating func resolvePauses(now: Double) -> [DetectorEvent] {
         guard !pendingPauses.isEmpty else { return [] }
         var ev: [DetectorEvent] = []
-        pendingPauses.removeAll { p in
+        var pending = pendingPauses
+        defer { pendingPauses = pending }
+        pending.removeAll { p in
             guard now - p.t >= Self.pauseHoldSeconds else { return false }
             // Noise straight after: the strap was struggling, so this interval isn't trustworthy either.
             if lastNoisyAt >= p.t { return true }
             var verdict = PauseVerdict.noECG
-            if let off = ecgOffset { verdict = ecg.checkPause(endingAt: p.t - off, durationMs: p.ms) }
+            if let end = ecgTime(p.t) { verdict = ecg.checkPause(endingAt: end, durationMs: p.ms) }
             switch verdict {
             case .confirmed: ev.append(.pause(t: p.t, durationMs: p.ms, check: .ecgConfirmed))
             case .unreadable: ev.append(.pause(t: p.t, durationMs: p.ms, check: .ecgUnreadable))
@@ -582,6 +632,7 @@ public struct RhythmDetector: Sendable {
         snap.pacsLast60Min = pacs.filter { $0.t >= now - 3600 }.count
         snap.extraBeatsLast5Min = extras.filter { $0.t >= now - 300 }.count
         snap.extraBeatsLast60Min = extras.filter { $0.t >= now - 3600 }.count
+        snap.unconfirmedLast60Min = extras.filter { $0.t >= now - 3600 && $0.confidence == .unconfirmed }.count
         snap.episode = episode
         let w = window.active.map(\.ms)
         if w.count >= 2 {
@@ -924,9 +975,9 @@ public struct RhythmDetector: Sendable {
 
     /// Movement swamps the ECG over this stretch (strap clock). False without an ECG lined up.
     private func ecgSwamped(from a: Double, to b: Double) -> Bool {
-        guard let off = ecgOffset else { return false }
-        let beats = recent.active.filter { $0.t >= a - 0.5 && $0.t <= b + 0.5 }.map { $0.t - off }
-        return ecg.isSwamped(from: a - off, to: b - off, beats: beats)
+        guard let from = ecgTime(a), let to = ecgTime(b) else { return false }
+        let beats = recent.active.filter { $0.t >= a - 0.5 && $0.t <= b + 0.5 }.compactMap { ecgTime($0.t) }
+        return ecg.isSwamped(from: from, to: to, beats: beats)
     }
 
     private mutating func trackLowRate(s: RRInterval, meanMs: Double) -> [DetectorEvent] {
@@ -1166,7 +1217,7 @@ public struct RhythmDetector: Sendable {
             beat.strapMissed = true
             beat.kind = shape == .normal ? .pac : .hiddenBeat
             beat.couplingMs = beat.rrMs
-            beat.ecgOffset = ecgOffset
+            beat.ecgOffset = offset(at: beat.t)
             beat.ecgShape = switch shape {
             case .normal: "normal"
             case .different: "different"
@@ -1174,31 +1225,48 @@ public struct RhythmDetector: Sendable {
             }
             verdict = .confirmed
         }
-        // With ECG streaming, only beats the ECG shows count towards alarms.
+        beat.moving = moving(at: beat.t)
         switch verdict ?? ecgVerdict(for: beat) {
         case .refuted: return [.ectopicRuledOut(beat)]
+        case .confirmed:
+            beat.check = .ecgConfirmed
+            beat.confidence = .confirmed
+        case .noECG:
+            beat.check = .noECG
+            beat.confidence = .unconfirmed
         case .unreadable:
             beat.check = .ecgUnreadable
-            return [.ectopic(beat)]
-        case .confirmed: beat.check = .ecgConfirmed
-        case .noECG: beat.check = .noECG
+            // A doubled interval the ECG can't check is as likely a beat the strap dropped while you
+            // moved: logged, not counted.
+            guard beat.kind == .pac else { return [.ectopic(beat)] }
+            // An early one counts on its timing alone (Dec 20, 11:57: six beats at 510 ms against
+            // 1,120 ms were dropped while the counters read 0), unless the rhythm carried on untouched:
+            // the next beat landing two normal intervals after the one before is movement.
+            if beat.runLength == 1, landsOnSchedule(beat) {
+                beat.check = .artifact
+                return [.ectopicRuledOut(beat)]
+            }
+            beat.confidence = .unconfirmed
         }
-        beat.moving = moving(at: beat.t)
         var ev: [DetectorEvent] = [.ectopic(beat)]
         let coupling = beat.couplingPercent
-        extras.append((beat.t, beat.kind, coupling))
+        let confidence = beat.confidence
+        extras.append((beat.t, beat.kind, coupling, confidence))
         if beat.kind == .pac {
             // A very early one counts more: the beats that set off AFib came at 45–50% of the interval before.
-            pacs.append((beat.t, coupling < config.veryEarlyCouplingPercent ? config.veryEarlyWeight : 1, coupling))
+            pacs.append((beat.t, coupling < config.veryEarlyCouplingPercent ? config.veryEarlyWeight : 1, coupling, confidence))
         }
         pacs.removeAll { $0.t < now - 3600 }
         extras.removeAll { $0.t < now - 3600 }
 
         if beat.kind == .pac {
-            func describe(_ list: [(t: Double, weight: Double, coupling: Double)], within: String) -> (count: Double, reason: String, beats: [AlarmBeat]) {
+            func describe(_ list: [PACRecord], within: String) -> (count: Double, reason: String, beats: [AlarmBeat]) {
                 let veryEarly = list.filter { $0.weight > 1 }.count
+                let unconfirmed = list.filter { $0.confidence == .unconfirmed }.count
                 let reason = "\(list.count) early beats in \(within)" + (veryEarly > 0 ? ", \(veryEarly) very early" : "")
-                return (list.reduce(0) { $0 + $1.weight }, reason, list.map { AlarmBeat(t: $0.t, kind: .pac, couplingPercent: $0.coupling) })
+                    + (unconfirmed > 0 ? ", \(unconfirmed) unconfirmed" : "")
+                return (list.reduce(0) { $0 + $1.weight }, reason,
+                        list.map { AlarmBeat(t: $0.t, kind: .pac, couplingPercent: $0.coupling, confidence: $0.confidence) })
             }
             let weighting = String(format: " (one sooner than %.0f%% of the interval before counts %.1f)",
                                    config.veryEarlyCouplingPercent, config.veryEarlyWeight)
@@ -1218,9 +1286,16 @@ public struct RhythmDetector: Sendable {
         if config.denseBurstEnabled, dense.count >= config.denseBurstCount {
             ev += raise(.denseBurst, at: now, reason: "\(dense.count) extra beats in \(Int(config.denseBurstWindowSeconds / 60)) min",
                         rule: "\(config.denseBurstCount) extra beats of any kind within \(Int(config.denseBurstWindowSeconds / 60)) min",
-                        beats: dense.map { AlarmBeat(t: $0.t, kind: $0.kind, couplingPercent: $0.coupling) })
+                        beats: dense.map { AlarmBeat(t: $0.t, kind: $0.kind, couplingPercent: $0.coupling, confidence: $0.confidence) })
         }
         return ev
+    }
+
+    /// The early interval and the next together come to about two normal intervals: the beat after
+    /// landed where it would have anyway.
+    private func landsOnSchedule(_ beat: EctopicBeat) -> Bool {
+        let twoBeats = 2 * beat.baselineMs
+        return abs(beat.rrMs + beat.nextMs - twoBeats) <= config.unconfirmedOnScheduleTolerance * twoBeats
     }
 
     private mutating func raise(_ kind: AlarmKind, at t: Double, reason: String, ecgSwamped: Bool = false,

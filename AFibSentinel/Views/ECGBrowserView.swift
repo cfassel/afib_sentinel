@@ -490,6 +490,17 @@ struct ECGBrowserView: View {
         gc.fill(outside, with: .color(.orange))
         gc.fill(inStrip, with: .color(.white))
 
+        // Extra beats: a filled mark when the ECG confirmed them, a ring when they count on their timing
+        // alone (unconfirmed). Ones logged but not counted get none.
+        for e in events where e.type == "extra_beat" && e.t >= left && e.t <= right && !episodes.contains(where: { $0.contains(e.t) }) {
+            let standing = EventStyle.standing(e)
+            guard standing != .notCounted, let b = model.beats(from: e.t - 0.05, to: e.t + 2).first else { continue }
+            let c = CGPoint(x: x(b.t), y: y(b.ms)), ring = r + 2.4
+            let mark = Path(ellipseIn: CGRect(x: c.x - ring, y: c.y - ring, width: 2 * ring, height: 2 * ring))
+            let color: Color = e.subtype == "PAC" ? .orange : .purple
+            if standing == .confirmed { gc.fill(mark, with: .color(color)) } else { gc.stroke(mark, with: .color(color), lineWidth: 1.5) }
+        }
+
         for l in scaleLabels {
             let text = gc.resolve(Text(verbatim: l.text).font(.system(size: 9).monospacedDigit()).foregroundStyle(labelColor))
             let s = text.measure(in: size)
@@ -610,7 +621,11 @@ struct ECGBrowserView: View {
     static func marker(_ e: EventRecord) -> (text: String, color: Color)? {
         switch e.type {
         case "extra_beat":
-            if e.detail.contains("check=ecg_unreadable") { return ("unreadable", .gray) }
+            switch EventStyle.standing(e) {
+            case .notCounted: return ("unreadable", .gray)
+            case .unconfirmed: return e.subtype == "PAC" ? ("PAC?", .orange) : ("hidden?", .purple)
+            case .confirmed: break
+            }
             if e.detail.contains("shape=early_then_normal") { return ("odd beat", .orange) }
             if e.detail.contains("shape=between_beats") { return ("missed by strap", .purple) }
             return e.subtype == "PAC" ? ("PAC", .orange) : ("hidden", .purple)

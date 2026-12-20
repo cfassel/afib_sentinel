@@ -216,7 +216,8 @@ private struct MonitorView: View {
                 if !session.isDemo { HRVCheckRow() }
                 counts
                 if !session.isDemo { PositionRow() }
-                Tachogram(beats: session.recentBeats)
+                Tachogram(beats: session.recentBeats, extras: session.recentEvents.filter { $0.type == "extra_beat" },
+                          afib: EventStyle.afibRanges(session.recentEvents))
                     .frame(height: 150)
                 if session.sessionInfo != nil, !session.isDemo {
                     Button { lookBack = true } label: {
@@ -299,7 +300,8 @@ private struct MonitorView: View {
 
     private func episodeBanner(_ ep: AFibEpisode) -> some View {
         TimelineView(.periodic(from: .now, by: 30)) { ctx in
-            let dur = ctx.date.timeIntervalSince1970 - ep.start
+            // Up to the last beat: the same as now while beats arrive, and right in the demo, whose beats run ahead.
+            let dur = max(0, (session.snapshot.lastBeat ?? ctx.date.timeIntervalSince1970) - ep.start)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Possible AFib for \(Format.duration(dur))").font(.title3.bold()).foregroundStyle(.red)
                 // From its first irregular beat; confirmed after it had lasted a while.
@@ -357,7 +359,17 @@ private struct MonitorView: View {
 
     private var counts: some View {
         let s = session.snapshot
-        return Grid(horizontalSpacing: 24, verticalSpacing: 6) {
+        return VStack(spacing: 6) {
+            countGrid(s)
+            if s.unconfirmedLast60Min > 0 {
+                Text("Includes \(s.unconfirmedLast60Min) unconfirmed in the last hour: early by their timing, but the ECG couldn't check them.")
+                    .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            }
+        }
+    }
+
+    private func countGrid(_ s: DetectorSnapshot) -> some View {
+        Grid(horizontalSpacing: 24, verticalSpacing: 6) {
             GridRow {
                 Text("")
                 Text("5 min").font(.caption)
@@ -417,20 +429,60 @@ private struct LookBackSheet: View {
     }
 }
 
-/// R-R intervals of the last few minutes, one dot per beat.
+/// R-R intervals of the last few minutes, one dot per beat. Extra beats are marked: filled when the
+/// ECG confirmed them, a ring when they count on their timing alone.
 struct Tachogram: View {
     let beats: [RRInterval]
+    var extras: [EventRecord] = []
+    /// Possible-AFib stretches: the extra beats logged in them turned out to be AFib, so they get no mark.
+    var afib: [ClosedRange<Double>] = []
     static let range = 300.0...1800.0
 
+    private struct Mark: Identifiable {
+        let beat: RRInterval
+        let pac: Bool
+        var id: Double { beat.t }
+    }
+
+    /// The beat each extra beat's interval ends at, split by how sure it is.
+    private var marks: (confirmed: [Mark], unconfirmed: [Mark]) {
+        var confirmed: [Mark] = [], unconfirmed: [Mark] = []
+        guard let first = beats.first?.t else { return ([], []) }
+        for e in extras where e.t >= first - 0.05 && !afib.contains(where: { $0.contains(e.t) }) {
+            guard let b = beats.first(where: { $0.t >= e.t - 0.05 }), b.t - e.t < 2 else { continue }
+            switch EventStyle.standing(e) {
+            case .confirmed: confirmed.append(Mark(beat: b, pac: e.subtype == "PAC"))
+            case .unconfirmed: unconfirmed.append(Mark(beat: b, pac: e.subtype == "PAC"))
+            case .notCounted: break
+            }
+        }
+        return (confirmed, unconfirmed)
+    }
+
+    private func clamped(_ ms: Double) -> Double { min(max(ms, Self.range.lowerBound), Self.range.upperBound) }
+
     var body: some View {
-        Chart(beats, id: \.t) { b in
-            // Intervals beyond the scale are pinned to its edge as triangles rather than dropped.
-            let outside = b.ms > Self.range.upperBound || b.ms < Self.range.lowerBound
-            PointMark(x: .value("Time", b.date),
-                      y: .value("R-R (ms)", min(max(b.ms, Self.range.lowerBound), Self.range.upperBound)))
-                .symbol(outside ? .triangle : .circle)
-                .symbolSize(outside ? 40 : 10)
-                .foregroundStyle(outside ? Color.orange : Color(red: 1, green: 0.45, blue: 0.45).opacity(0.8))
+        let m = marks
+        Chart {
+            ForEach(beats, id: \.t) { b in
+                // Intervals beyond the scale are pinned to its edge as triangles rather than dropped.
+                let outside = b.ms > Self.range.upperBound || b.ms < Self.range.lowerBound
+                PointMark(x: .value("Time", b.date), y: .value("R-R (ms)", clamped(b.ms)))
+                    .symbol(outside ? .triangle : .circle)
+                    .symbolSize(outside ? 40 : 10)
+                    .foregroundStyle(outside ? Color.orange : Color(red: 1, green: 0.45, blue: 0.45).opacity(0.8))
+            }
+            ForEach(m.confirmed) { x in
+                PointMark(x: .value("Time", x.beat.date), y: .value("R-R (ms)", clamped(x.beat.ms)))
+                    .symbolSize(45)
+                    .foregroundStyle(x.pac ? Color.orange : Color.purple)
+            }
+            ForEach(m.unconfirmed) { x in
+                PointMark(x: .value("Time", x.beat.date), y: .value("R-R (ms)", clamped(x.beat.ms)))
+                    .symbol {
+                        Circle().strokeBorder(x.pac ? Color.orange : Color.purple, lineWidth: 1.5).frame(width: 9, height: 9)
+                    }
+            }
         }
         .chartYScale(domain: Self.range)
         .chartXAxis { AxisMarks(values: .stride(by: .minute)) { _ in AxisGridLine().foregroundStyle(.gray.opacity(0.3)) } }
@@ -446,7 +498,7 @@ enum EventStyle {
                 : e.detail.contains("strap_missed=true")
                     ? (e.subtype == "PAC" ? "Early beat (PAC) the strap missed, found in the ECG" : "Wide extra beat (probable PVC) the strap missed, found in the ECG")
                 : e.detail.contains("shape=between_beats") ? "Extra beat between two normal ones: the strap missed it, the ECG shows it"
-                : e.subtype == "PAC" ? "Early beat (PAC)" : "Hidden extra beat (probable PVC)") + checkSuffix(e.detail)
+                : e.subtype == "PAC" ? "Early beat (PAC)" : "Hidden extra beat (probable PVC)") + checkSuffix(e)
         case "extra_beat_ruled_out":
             e.detail.contains("check=artifact") ? "Movement, not an extra beat: the rhythm didn't change (not counted)"
                 : "Strap glitch: the ECG shows no extra beat (not counted)"
@@ -490,11 +542,43 @@ enum EventStyle {
         }
     }
 
-    private static func checkSuffix(_ detail: String) -> String {
-        if detail.contains("shape=between_beats") || detail.contains("strap_missed=true") { return detail.contains("moving=true") ? ", while moving" : "" }
-        if detail.contains("check=ecg_confirmed") { return ", ECG confirmed" + (detail.contains("moving=true") ? ", while moving" : "") }
-        if detail.contains("check=ecg_unreadable") { return ", ECG unreadable (movement): not counted" }
-        return ""
+    /// Possible-AFib stretches in a list of events (one still going runs on).
+    static func afibRanges(_ events: [EventRecord]) -> [ClosedRange<Double>] {
+        let sorted = events.filter { $0.type == "afib_onset" || $0.type == "afib_end" }.sorted { $0.t < $1.t }
+        var out: [ClosedRange<Double>] = []
+        var open: Double?
+        for e in sorted {
+            if e.type == "afib_onset" { open = e.t } else if let s = open { out.append(s...max(s, e.t)); open = nil }
+        }
+        if let s = open { out.append(s...Double.greatestFiniteMagnitude) }
+        return out
+    }
+
+    /// How an extra beat counted.
+    enum BeatStanding { case confirmed, unconfirmed, notCounted }
+
+    static func standing(_ e: EventRecord) -> BeatStanding {
+        if e.detail.contains("confidence=unconfirmed") { return .unconfirmed }
+        if e.detail.contains("confidence=confirmed") { return .confirmed }
+        // Recorded before beats had a confidence: unreadable ones weren't counted then, and beats
+        // without ECG to check counted on their timing.
+        if e.detail.contains("check=ecg_unreadable") { return .notCounted }
+        if e.detail.contains("check=no_ecg") { return .unconfirmed }
+        return .confirmed
+    }
+
+    private static func checkSuffix(_ e: EventRecord) -> String {
+        let detail = e.detail
+        let moving = detail.contains("moving=true")
+        switch standing(e) {
+        case .notCounted: return ", ECG unreadable: not counted"
+        case .unconfirmed:
+            if detail.contains("check=no_ecg") { return ", unconfirmed (no ECG)" }
+            return moving ? ", unconfirmed (movement)" : ", unconfirmed (ECG unreadable)"
+        case .confirmed:
+            if detail.contains("shape=between_beats") || detail.contains("strap_missed=true") { return moving ? ", while moving" : "" }
+            return ", ECG confirmed" + (moving ? ", while moving" : "")
+        }
     }
 
     private static func pauseLabel(_ detail: String) -> String {
@@ -508,7 +592,7 @@ enum EventStyle {
     static func color(_ e: EventRecord) -> Color {
         switch e.type {
         case "alarm", "afib_onset", "signal_lost": .red
-        case "extra_beat": e.detail.contains("check=ecg_unreadable") ? .secondary : (e.subtype == "PAC" ? .orange : .purple)
+        case "extra_beat": standing(e) == .notCounted ? .secondary : (e.subtype == "PAC" ? .orange : .purple)
         case "volume_low": .orange
         case "afib_end", "signal_restored": .green
         case "note": .cyan

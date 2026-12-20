@@ -55,6 +55,25 @@ on the phone: the app sends nothing anywhere unless you share a file.
   beats have come (3 minutes before the first beat and when awake). A system alarm set ahead and pushed
   back while data keeps coming also wakes you if the app itself stops.
 
+Early beats count whether or not the ECG could check them. Each is logged with `confidence=confirmed`
+(the ECG was readable and shows it) or `confidence=unconfirmed` (the timing says early, but movement or
+noise left the ECG unreadable, or it wasn't streaming). Timing alone is enough to act on: they used to be
+dropped, and the counters could read 0 through a run of early beats. An unconfirmed early beat is ruled out
+as movement only if its next beat lands on schedule (the
+early interval and the next together within 5% of two normal intervals; couplets and runs always count),
+and intervals under 300 ms are never beats. A doubled interval the ECG can't check is logged but not
+counted, since it looks just like a beat the strap dropped. Unconfirmed beats show as rings on the R-R
+charts and in the night report, which gives confirmed and unconfirmed counts separately. Counting them
+added 58 alarms to the 217 of the Dec 10–20 recordings (most during movement: a shower, getting up).
+
+The strap reports beats a few seconds after the ECG shows them, and the app's beat clock now and then
+eases the strap's timeline back by up to 10% a beat when it runs ahead of the Bluetooth receive time. Each
+easing shifts the strap against the ECG by the same amount, so the detector moves its strap-to-ECG offset
+with it rather than waiting to re-measure it (about 40 beats). On Dec 20 at 11:57 the clock eased back
+0.92 s over a minute while six early beats came, and every ECG check looked in the wrong place on a clean
+trace: all six were called unreadable. Followed, they're confirmed, and over Dec 10–20 a third of the
+"unreadable" verdicts (315 to 212) turn out to have been this.
+
 The alarm screen says which rule fired and lists the beats behind it on a chart of the last minute.
 
 ## Getting up for an alarm
@@ -202,9 +221,11 @@ present.
   23:09 looks like one). Those only count towards the dense extra-beat alarm. Early beats the strap
   reports are never ruled out for movement: this user's are often shaped unlike the normal beats, and
   the one that started AFib on Dec 18 came just as they moved.
-- Adjusting the strap makes it invent and skip beats. The irregular-run alarm is held while movement swamps
-  the ECG, and sounds as soon as the last few irregular seconds are readable. The possible-AFib alarm isn't
-  held, so handling the strap for a minute or so could still set it off.
+- Adjusting the strap makes it invent and skip beats. Intervals under 300 ms are thrown out, but invented
+  ones of plausible length now count as unconfirmed early beats and can set off the early-warning or burst
+  alarm. The irregular-run alarm is still held while movement swamps the ECG, and sounds as soon as the
+  last few irregular seconds are readable. The possible-AFib alarm isn't held, so handling the strap for a
+  minute or so could still set it off.
 - Walk to stop works on the phone, but counting with the phone locked hasn't been checked separately. The
   simulator has no step counter; test there with simulated walking (`-fakeSteps`, `-fakeStepsDelay`, `-walkEscapeAfter` launch
   arguments, debug builds only).

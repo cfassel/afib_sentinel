@@ -108,8 +108,8 @@ struct SessionDetailView: View {
                 if let data {
                     chart(data).frame(height: 220)
                     LabeledContent("Beats", value: "\(data.beats)")
-                    LabeledContent("Early beats (PAC)", value: "\(info.pacs)" + rate(info.pacs))
-                    LabeledContent("Hidden extra beats (probable PVC)", value: "\(info.hiddenBeats)")
+                    beatCount("Early beats (PAC)", total: info.pacs, rate: rate(info.pacs), events: data.events, subtype: "PAC")
+                    beatCount("Hidden extra beats (probable PVC)", total: info.hiddenBeats, rate: "", events: data.events, subtype: nil)
                     LabeledContent("Alarms", value: "\(info.alarms)")
                     if info.noiseSeconds > 0 { LabeledContent("Noisy signal", value: Format.duration(info.noiseSeconds)) }
                     ForEach(data.episodes) { ep in
@@ -190,6 +190,21 @@ struct SessionDetailView: View {
         return Array(list.prefix(2000))
     }
 
+    /// A count with how many the ECG confirmed and how many count on their timing alone.
+    private func beatCount(_ title: String, total: Int, rate: String, events: [EventRecord], subtype: String?) -> some View {
+        let beats = events.filter { e in e.type == "extra_beat" && (subtype.map { e.subtype == $0 } ?? (e.subtype != "PAC")) }
+        let confirmed = beats.filter { EventStyle.standing($0) == .confirmed }.count
+        let unconfirmed = beats.filter { EventStyle.standing($0) == .unconfirmed }.count
+        return LabeledContent {
+            Text("\(total)" + rate)
+        } label: {
+            Text(title)
+            if confirmed + unconfirmed > 0 {
+                Text("\(confirmed) confirmed, \(unconfirmed) unconfirmed")
+            }
+        }
+    }
+
     private func rate(_ n: Int) -> String {
         let hours = info.duration / 3600
         guard hours > 0.5 else { return "" }
@@ -198,7 +213,11 @@ struct SessionDetailView: View {
 
     private func chart(_ d: SessionData) -> some View {
         let alarms = d.events.filter { $0.type == "alarm" }
-        let extras = d.events.filter { $0.type == "extra_beat" }
+        // Extra beats logged inside a possible-AFib episode turned out to be AFib: not marked.
+        let extras = d.events.filter { e in e.type == "extra_beat" && !d.episodes.contains { e.t >= $0.start && e.t <= $0.end } }
+        let confirmed = extras.filter { EventStyle.standing($0) == .confirmed }
+        let unconfirmed = extras.filter { EventStyle.standing($0) == .unconfirmed }
+        let notCounted = extras.filter { EventStyle.standing($0) == .notCounted }
         return Chart {
             ForEach(d.episodes) { ep in
                 RectangleMark(xStart: .value("Start", Date(timeIntervalSince1970: ep.start)),
@@ -210,10 +229,24 @@ struct SessionDetailView: View {
                     .foregroundStyle(.pink)
                     .lineStyle(StrokeStyle(lineWidth: 1))
             }
-            ForEach(extras, id: \.self) { e in
+            // Extra beats along the bottom: filled when the ECG confirmed them, hollow when they count on
+            // their timing alone, grey when logged but not counted.
+            ForEach(confirmed, id: \.self) { e in
                 PointMark(x: .value("Time", Date(timeIntervalSince1970: e.t)), y: .value("Heart rate", 40))
                     .symbolSize(12)
                     .foregroundStyle(e.subtype == "PAC" ? .orange : .purple)
+            }
+            ForEach(unconfirmed, id: \.self) { e in
+                PointMark(x: .value("Time", Date(timeIntervalSince1970: e.t)), y: .value("Heart rate", 40))
+                    .symbol {
+                        Circle().strokeBorder(e.subtype == "PAC" ? Color.orange : Color.purple, lineWidth: 1.2)
+                            .frame(width: 6, height: 6)
+                    }
+            }
+            ForEach(notCounted, id: \.self) { e in
+                PointMark(x: .value("Time", Date(timeIntervalSince1970: e.t)), y: .value("Heart rate", 40))
+                    .symbolSize(8)
+                    .foregroundStyle(.gray)
             }
             ForEach(alarms, id: \.self) { e in
                 RuleMark(x: .value("Alarm", Date(timeIntervalSince1970: e.t)))

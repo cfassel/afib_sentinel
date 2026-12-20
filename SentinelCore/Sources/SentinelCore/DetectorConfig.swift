@@ -61,6 +61,10 @@ public struct DetectorConfig: Codable, Sendable, Equatable {
     /// onset (Dec 6–20) came under 55%, against 22% of the rest.
     public var veryEarlyCouplingPercent: Double = 55
     public var veryEarlyWeight: Double = 1.5
+    /// An early beat the ECG couldn't check is movement, not a beat, when the next one lands on schedule:
+    /// the early interval and the next together within this share of two normal intervals (the same 5%
+    /// the squeezed-in check allows). Couplets and runs disturb the rhythm by definition and always count.
+    public var unconfirmedOnScheduleTolerance: Double = 0.05
 
     public var burstEnabled = true
     /// Burst: this many premature beats...

@@ -56,6 +56,14 @@ struct PauseScenario {
         trueBeats.append(last + 2 * interval)
     }
 
+    /// An early beat at `fraction` of the usual interval that resets the rhythm, as an early beat (PAC)
+    /// usually does: the next beat comes about one usual interval later, not on the old schedule.
+    mutating func resettingEarlyBeat(fraction: Double = 0.5, interval: Double = 1.0) {
+        let last = trueBeats.last ?? Self.start
+        trueBeats.append(last + fraction * interval)
+        trueBeats.append(last + (fraction + 1.05) * interval)
+    }
+
     /// Strap R-R from true beats, skipping those in `missed` (it reports one long interval instead).
     mutating func makeStrap(missing missed: Set<Int> = []) {
         makeStrap(reporting: trueBeats.enumerated().filter { !missed.contains($0.offset) }.map(\.element))
@@ -274,27 +282,46 @@ struct ExtraBeatECGTests {
         s.makeStrap(reporting: reported)
         let ev = s.replay(config: Self.allDay)
         #expect(ev.ruledOut.count >= 3)
-        #expect(!ev.extraBeats.contains { $0.kind == .pac && $0.check != .ecgUnreadable })
+        #expect(!ev.extraBeats.contains { $0.kind == .pac && $0.counted })
         #expect(ev.alarms.isEmpty)
 
         // The same R-R stream without ECG would have alarmed.
         #expect(s.replay(withECG: false, config: Self.allDay).alarms.contains { $0.kind == .earlyWarning || $0.kind == .burst })
     }
 
-    @Test("Early beats in a noisy stretch of ECG are logged but not counted")
+    @Test("Early beats the ECG can't check count as unconfirmed: 3 at 50% of the usual interval raise the early warning")
     func noisyECG() {
         var s = PauseScenario()
         s.regular(120)
         for _ in 0..<3 {
             let t = s.trueBeats.last!
             s.noise.append((t - 2)...(t + 4))
-            s.earlyBeat()
+            s.resettingEarlyBeat(fraction: 0.5)
             s.regular(40)
         }
         s.makeStrap()
         let ev = s.replay(config: Self.allDay)
-        #expect(ev.extraBeats.filter { $0.kind == .pac }.count == 3)
-        #expect(ev.extraBeats.allSatisfy { $0.check == .ecgUnreadable })
+        let pacs = ev.extraBeats.filter { $0.kind == .pac }
+        #expect(pacs.count == 3)
+        #expect(pacs.allSatisfy { $0.check == .ecgUnreadable && $0.confidence == .unconfirmed })
+        #expect(ev.alarms.contains { $0.kind == .earlyWarning })
+        #expect(pacs.allSatisfy { DetectorEvent.ectopic($0).record.detail.contains("confidence=unconfirmed") })
+    }
+
+    @Test("An early interval over an unreadable ECG whose next beat lands on schedule is movement, not a beat")
+    func noisyECGOnSchedule() {
+        var s = PauseScenario()
+        s.regular(120)
+        for _ in 0..<3 {
+            let t = s.trueBeats.last!
+            s.noise.append((t - 2)...(t + 4))
+            s.earlyBeat()  // the beat after lands two usual intervals after the one before
+            s.regular(40)
+        }
+        s.makeStrap()
+        let ev = s.replay(config: Self.allDay)
+        #expect(!ev.extraBeats.contains { $0.counted })
+        #expect(ev.ruledOut.filter { $0.check == .artifact }.count == 3)
         #expect(ev.alarms.isEmpty)
     }
 
@@ -459,21 +486,35 @@ struct IrregularRunTests {
         ev.filter { if case .alarmSuppressed(_, .ecgUnreadable) = $0 { true } else { false } }.count
     }
 
-    @Test("Handling the strap: irregular beats over a swamped ECG are logged, not alarmed")
+    @Test("Strap handling over a swamped ECG: the irregular-run alarm is held, but early intervals of plausible length count as unconfirmed")
     func strapHandling() {
         var s = PauseScenario()
         s.regular(200)
-        // The heart stays regular; the strap reports nonsense for 9 s while it's being moved.
+        // The heart stays regular; the strap reports intervals of 470–1,050 ms for 9 s while it's moved.
         let a = s.trueBeats[99], b = a + 9
         let nonsense = PauseScenario.unevenTimes(from: a, seconds: 8.6)
         s.makeStrap(reporting: s.trueBeats.filter { $0 <= a } + nonsense + s.trueBeats.filter { $0 > b })
         s.artifact = [(a - 1)...(b + 1)]
         let ev = s.replay()
         #expect(ev.contains { if case .irregularRun = $0 { true } else { false } })
-        #expect(alarms(ev, .burst).isEmpty)
         #expect(held(ev) == 1)
-        // Without an ECG there's nothing to judge by, so it still alarms.
-        #expect(!alarms(s.replay(withECG: false), .burst).isEmpty)
+        // Timing alone is enough to act on: those intervals look like early beats, so they alarm.
+        #expect(alarms(ev, .burst).contains { $0.beats?.allSatisfy { $0.confidence == .unconfirmed } == true })
+    }
+
+    @Test("Strap handling that reports intervals under 300 ms raises no alarm")
+    func strapHandlingImpossibleIntervals() {
+        var s = PauseScenario()
+        s.regular(200)
+        // The usual handling: the strap reports a spray of impossible intervals while it's moved.
+        let a = s.trueBeats[99], b = a + 9
+        var spray: [Double] = [], t = a
+        while t < b - 0.3 { t += [0.18, 0.25, 0.12, 0.22][spray.count % 4]; spray.append(t) }
+        s.makeStrap(reporting: s.trueBeats.filter { $0 <= a } + spray + s.trueBeats.filter { $0 > b })
+        s.artifact = [(a - 1)...(b + 1)]
+        let ev = s.replay()
+        #expect(!ev.extraBeats.contains { $0.counted })
+        #expect(alarms(ev, .burst).isEmpty && alarms(ev, .earlyWarning).isEmpty)
     }
 
     @Test("A real irregular run on a clean ECG alarms")
@@ -499,8 +540,10 @@ struct IrregularRunTests {
         s.artifact = [(a - 1)...(a + 10)]
         let ev = s.replay()
         #expect(held(ev) == 1)
+        // Its early beats count on their timing while the ECG is swamped, so it alarms during the movement.
         let first = try #require(alarms(ev, .burst).first)
-        #expect(first.t > a + 10 && first.t < a + 10 + PauseScenario.strapDelay + 8)
+        #expect(first.t < a + 10 + PauseScenario.strapDelay)
+        #expect(first.beats?.contains { $0.confidence == .unconfirmed } == true)
     }
 
     @Test("Possible AFib still alarms when movement swamps the ECG throughout")
