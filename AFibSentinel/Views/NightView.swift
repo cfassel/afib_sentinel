@@ -434,6 +434,8 @@ enum EventStyle {
         switch e.type {
         case "extra_beat":
             (e.detail.contains("shape=early_then_normal") ? "Odd-shaped early beat, then a normal one (counted once)"
+                : e.detail.contains("strap_missed=true")
+                    ? (e.subtype == "PAC" ? "Early beat (PAC) the strap missed, found in the ECG" : "Wide extra beat (probable PVC) the strap missed, found in the ECG")
                 : e.detail.contains("shape=between_beats") ? "Extra beat between two normal ones: the strap missed it, the ECG shows it"
                 : e.subtype == "PAC" ? "Early beat (PAC)" : "Hidden extra beat (probable PVC)") + checkSuffix(e.detail)
         case "extra_beat_ruled_out": "Strap glitch: the ECG shows no extra beat (not counted)"
@@ -473,7 +475,7 @@ enum EventStyle {
     }
 
     private static func checkSuffix(_ detail: String) -> String {
-        if detail.contains("shape=between_beats") { return "" }
+        if detail.contains("shape=between_beats") || detail.contains("strap_missed=true") { return "" }
         if detail.contains("check=ecg_confirmed") { return ", ECG confirmed" }
         if detail.contains("check=ecg_unreadable") { return ", ECG unreadable (movement): not counted" }
         return ""

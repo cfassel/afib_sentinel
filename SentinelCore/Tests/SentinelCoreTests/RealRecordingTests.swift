@@ -207,6 +207,7 @@ struct RealPauseTests {
         #expect(ev.alarms.map(\.t) == without.alarms.map(\.t))
         #expect(ev.onsets.map(\.start) == without.onsets.map(\.start))
         #expect(!ev.pauses.contains { $0.check == .ecgConfirmed && $0.t >= times.first! })
-        #expect(!ev.extraBeats.contains { $0.shape == .betweenBeats })
+        // The strict check on ordinary intervals finds nothing here (the ECG splitting long ones does).
+        #expect(!ev.extraBeats.contains { $0.shape == .betweenBeats && !$0.strapMissed })
     }
 }

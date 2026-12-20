@@ -142,12 +142,20 @@ present.
 - The ECG check confirms that an extra beat happened when the strap says; it doesn't yet tell PACs from PVCs.
   The one shape check: a "couplet" whose first beat is shaped unlike the normal beats and whose second
   matches them counts as one extra beat (thresholds tuned on a single night, Dec 10).
-- The strap sometimes never reports an extra beat. If it is followed by a pause, the interval doubles and
-  the R-R rule catches it. If not (a beat squeezed between two normal ones), the strap's interval barely
-  changes, so with ECG streaming each ordinary interval is also searched for a beat: big, steep, the
-  largest spike near it, with the trace back at its level afterwards. It's logged as a hidden extra beat
-  with `shape=between_beats` and counts toward the dense extra-beat alarm. Tuned on 5 such beats and 3
-  movement swings (Dec 10 and the night of Dec 10–11); 0 found in Dec 6's 2 hours of ECG.
+- The strap sometimes never reports a beat, usually a wide extra beat (a probable PVC). With ECG streaming,
+  every strap interval 1.5 times the usual or longer is searched for QRS complexes (Pan–Tompkins: the
+  slope energy of the ECG, which catches upright and inverted, narrow and wide beats) and split where
+  they are, so the detector sees the real intervals: on Dec 18 at 00:30 the strap's 1,961 ms is a beat
+  508 ms in and 1,441 ms before the next. The search runs only on a clean ECG with both bounding beats
+  visible; a weak find must clear the T wave and stand apart from stronger beats. A beat found this way is
+  logged with `strap_missed=true`: shaped like the normal beats it's judged by timing like any other (an
+  early one is a PAC); shaped unlike them it counts as a probable PVC whatever its timing, and stays out
+  of the early warning and irregular runs. A normal beat the strap dropped is no longer counted as an
+  extra beat. Without a usable ECG a doubled interval is still taken to hide one (`shape=doubled`).
+  A beat squeezed between two normal ones, with no pause after it, barely changes the strap's interval,
+  so each ordinary interval is also searched with a stricter test: big, steep, the largest spike near it,
+  with the trace back at its level afterwards (`shape=between_beats`). Tuned on 5 such beats and 3
+  movement swings (Dec 10 and the night of Dec 10–11).
 - Adjusting the strap makes it invent and skip beats. The irregular-run alarm is held while movement swamps
   the ECG, and sounds as soon as the last few irregular seconds are readable. The possible-AFib alarm isn't
   held, so handling the strap for a minute or so could still set it off.

@@ -104,6 +104,14 @@ public struct RhythmDetector: Sendable {
     private var alignBeats: [RRInterval] = []
     private var beatsSinceAlign = 0
     private var pendingPauses: [(t: Double, ms: Double)] = []
+    /// A long strap interval waiting for the ECG over it to arrive.
+    private var held: RRInterval?
+    /// Beats only the ECG showed (strap clock), from splitting long strap intervals, and those of them
+    /// already counted as extra beats.
+    private var ecgFound: [Double] = []
+    private var ecgCounted: [Double] = []
+    /// Those of them shaped unlike the normal beats (probable PVCs).
+    private var ecgFoundWide: [Double] = []
     private var pauseSettleUntil = -Double.infinity
     private var lastNoisyAt = -Double.infinity
     /// Pauses are held this long before being reported, so later noise or ECG can veto them.
@@ -200,7 +208,68 @@ public struct RhythmDetector: Sendable {
 
     // MARK: - Input
 
+    /// One strap R-R interval. A long one (1.5 times the usual or more) is first searched in the ECG
+    /// for beats the strap never reported and split at them (Dec 18, 00:30: the strap's 1,961 ms is a
+    /// beat 508 ms in and 1,441 ms after); without a clean ECG it goes in as reported.
     public mutating func process(_ s: RRInterval) -> [DetectorEvent] {
+        var ev: [DetectorEvent] = []
+        if let h = held {
+            held = nil
+            ev += reconcile(h, waitIfNotYet: false)
+        }
+        return ev + reconcile(s, waitIfNotYet: true)
+    }
+
+    private mutating func reconcile(_ s: RRInterval, waitIfNotYet: Bool) -> [DetectorEvent] {
+        guard let off = ecgOffset, !noisy, let last = lastBeat, s.t > last else { return processBeat(s) }
+        let usual = baseline.median ?? (recent.active.isEmpty ? nil : Stats.median(recent.active.map(\.ms)))
+        guard let ref = usual, s.ms >= 1.5 * ref, s.ms <= 8000 else { return processBeat(s) }
+        let end = s.t - off
+        switch ecg.missedQRS(from: end - s.ms / 1000, to: end) {
+        case .notYet where waitIfNotYet:
+            held = s
+            return []
+        case .found(let r0, let beats, let r1) where !beats.isEmpty && r1 > r0:
+            // Split where the ECG puts the beats, scaled so the parts add up to the strap's interval.
+            // Logged when the strap's interval looked like a pause; extra beats are logged as such.
+            let begin = s.t - s.ms / 1000
+            var ev: [DetectorEvent] = s.ms >= config.pauseMs ? [.missedBeats(t: s.t, strapMs: s.ms, ecgBeats: beats.count)] : []
+            let before = recent.active.last?.ms ?? ref
+            var times = beats.map { begin + ($0 - r0) / (r1 - r0) * s.ms / 1000 }
+            ecgFound += times
+            ecgFoundWide += times.filter { ecgShape(at: $0) == .different }
+            ecgFound.removeAll { $0 < s.t - 300 }
+            ecgCounted.removeAll { $0 < s.t - 300 }
+            ecgFoundWide.removeAll { $0 < s.t - 300 }
+            times.append(s.t)
+            var prev = begin
+            var parts: [RRInterval] = []
+            for t in times {
+                parts.append(RRInterval(t: t, ms: (t - prev) * 1000))
+                prev = t
+            }
+            for p in parts { ev += processBeat(p) }
+            // Shaped unlike the normal beats, a beat the strap missed is an extra beat whatever its
+            // timing (Dec 15, 23:14:27: a wide beat 870 ms after the last, at almost the normal rate).
+            // Normal-shaped ones are judged by timing like any other (classify).
+            if episode == nil, !noisy {
+                for (i, p) in parts.dropLast().enumerated() where ecgFoundWide.contains(p.t) && !ecgCounted.contains(p.t) {
+                    var beat = EctopicBeat(t: p.t, kind: .hiddenBeat, shape: .betweenBeats, rrMs: p.ms,
+                                           prevMs: i == 0 ? before : parts[i - 1].ms, nextMs: parts[i + 1].ms,
+                                           baselineMs: baseline.median ?? ref, runIndex: 1, runLength: 1)
+                    beat.ecgShape = "different"
+                    ev += registerEctopic(beat, at: s.t, verdict: .confirmed)
+                }
+            }
+            return ev
+        default:
+            return processBeat(s)
+        }
+    }
+
+    private func foundInECG(_ t: Double) -> Bool { ecgFound.contains { abs($0 - t) < 0.002 } }
+
+    private mutating func processBeat(_ s: RRInterval) -> [DetectorEvent] {
         var ev: [DetectorEvent] = []
         if let last = lastBeat {
             guard s.t > last else { return [] }
@@ -250,7 +319,8 @@ public struct RhythmDetector: Sendable {
             window.append(s)
             lastValid = nil
         }
-        if !noisy { updateAlignment(with: s) }
+        // The strap-to-ECG shift is learned from the strap's own beats.
+        if !noisy, !foundInECG(s.t) { updateAlignment(with: s) }
         ev += trackRhythm(s)
         if noisy {
             clearLookahead()
@@ -287,7 +357,13 @@ public struct RhythmDetector: Sendable {
 
     /// Call every few seconds while recording; raises the no-signal alarm when data stops.
     public mutating func tick(now: Double) -> [DetectorEvent] {
-        var ev = resolvePauses(now: now)
+        var ev: [DetectorEvent] = []
+        // No next beat came to release a held interval: go on without waiting for the ECG.
+        if let h = held, now - h.t > 3 {
+            held = nil
+            ev += reconcile(h, waitIfNotYet: false)
+        }
+        ev += resolvePauses(now: now)
         guard !signalLost, let last = lastBeat ?? armedAt, now - last >= config.signalLossSeconds else { return ev }
         ev += raiseSignalLost(at: now, lastBeat: last)
         return ev
@@ -361,6 +437,13 @@ public struct RhythmDetector: Sendable {
         guard found.verdict == .confirmed, let at = found.at else { return nil }
         let normals = alignBeats.filter { $0.t < c.t - c.ms / 1000 - 0.2 }.suffix(8).map { $0.t - off }
         return (at + off, normals.count >= 4 ? ecg.shape(at: at, comparedWith: normals) : .unknown, off)
+    }
+
+    /// The beat at strap time `t` against the recent normal beats, in the ECG.
+    private func ecgShape(at t: Double) -> ECGWindow.Shape {
+        guard let off = ecgOffset else { return .unknown }
+        let normals = alignBeats.filter { $0.t < t - 1 }.suffix(8).map { $0.t - off }
+        return normals.count >= 4 ? ecg.shape(at: t - off, comparedWith: normals) : .unknown
     }
 
     /// Checks an extra beat against the ECG, using the strap's own beat times shifted onto the ECG clock.
@@ -492,7 +575,10 @@ public struct RhythmDetector: Sendable {
             irregularSince = nil
         }
 
-        ev += trackIrregularRun(irregular: irregular, s: s, p: p)
+        // A wide beat the strap missed (a probable PVC) and its pause aren't an irregular run, just as
+        // PVCs stay out of the early warning: before the ECG split them they were one long interval.
+        let aroundPVC = ecgFoundWide.contains(s.t) || ecgFoundWide.contains(p.t)
+        ev += trackIrregularRun(irregular: irregular && !aroundPVC, s: s, p: p)
         ev += trackLowRate(s: s, meanMs: m.meanMs)
         return ev
     }
@@ -698,6 +784,13 @@ public struct RhythmDetector: Sendable {
             runBuffer = []
             return (.unknown, ev)
         }
+        // After a wide beat the strap missed (a probable PVC) the interval runs from that beat, so it
+        // can't say whether this one is early (Dec 10, 03:56:20: a normal beat 347 ms after a late PVC,
+        // right on time for the rhythm).
+        if let p = prev, ecgFoundWide.contains(p.t) {
+            runBuffer = []
+            return (.postEctopic, ev)
+        }
 
         let p = config.prematurity
         let prevMs = prev?.ms ?? base
@@ -851,6 +944,24 @@ public struct RhythmDetector: Sendable {
 
     private mutating func registerEctopic(_ found: EctopicBeat, at now: Double, verdict: BeatVerdict? = nil) -> [DetectorEvent] {
         var beat = found
+        var verdict = verdict
+        if foundInECG(beat.t) {
+            guard !ecgCounted.contains(beat.t) else { return [] }
+            ecgCounted.append(beat.t)
+            // Only the ECG showed it. Shaped like the normal beats it's an early beat (PAC) the strap
+            // missed; otherwise a probable PVC, like the hidden beats.
+            let shape: ECGWindow.Shape = ecgFoundWide.contains(beat.t) ? .different : ecgShape(at: beat.t)
+            beat.strapMissed = true
+            beat.kind = shape == .normal ? .pac : .hiddenBeat
+            beat.couplingMs = beat.rrMs
+            beat.ecgOffset = ecgOffset
+            beat.ecgShape = switch shape {
+            case .normal: "normal"
+            case .different: "different"
+            case .unknown: "unknown"
+            }
+            verdict = .confirmed
+        }
         // With ECG streaming, only beats the ECG shows count towards alarms.
         switch verdict ?? ecgVerdict(for: beat) {
         case .refuted: return [.ectopicRuledOut(beat)]

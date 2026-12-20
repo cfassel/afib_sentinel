@@ -3,7 +3,9 @@ import Foundation
 public enum EctopicKind: String, Codable, Sendable {
     /// Premature beat visible in the R-R stream. Counted as a PAC until ECG classification exists.
     case pac = "PAC"
-    /// Doubled interval: an extra beat the strap's R-R feed missed. Treated as a probable PVC.
+    /// An extra beat the strap's R-R feed missed: found in the ECG and shaped unlike the normal beats,
+    /// or, without a usable ECG, guessed from a doubled interval. Treated as a probable PVC (it stays
+    /// out of the early warning, which counts PACs).
     case hiddenBeat = "hidden-PVC"
 }
 
@@ -15,9 +17,10 @@ public enum EctopicShape: String, Codable, Sendable {
     /// What looks like a couplet in the R-R stream, but the ECG shows only the first beat is an
     /// extra one (shaped unlike the normal beats); the second came early yet looks normal. Counted once.
     case earlyThenNormal = "early_then_normal"
-    case doubled          // hidden beat inside a ~2x interval
-    /// A beat the strap never reported, found in the ECG between two strap beats whose interval
-    /// is of ordinary length (no pause after it, so the R-R stream can't show it).
+    /// Without a usable ECG: a ~2x interval taken to hide an extra beat.
+    case doubled
+    /// A beat the strap never reported, found in the ECG between two strap beats: shaped unlike the
+    /// normal beats, inside an interval of ordinary length or a long one the ECG split at it.
     case betweenBeats = "between_beats"
 }
 
@@ -42,6 +45,8 @@ public struct EctopicBeat: Codable, Sendable, Hashable {
     public var ecgShape: String?
     /// Found only in the ECG: strap time minus ECG time used to line them up (s).
     public var ecgOffset: Double?
+    /// The strap never reported it: the ECG showed it inside a long strap interval, which was split there.
+    public var strapMissed = false
 
     /// rr / baseline.
     public var prematurity: Double { rrMs / baselineMs }
@@ -181,6 +186,7 @@ extension DetectorEvent {
             "shape=\(b.shape.rawValue) rr=\(f(b.rrMs)) prev=\(f(b.prevMs)) next=\(f(b.nextMs)) baseline=\(f(b.baselineMs)) run=\(b.runIndex)/\(b.runLength)"
                 + (b.couplingMs.map { " coupling=\(f($0))" } ?? "") + (b.ecgShape.map { " ecg_shape=\($0)" } ?? "")
                 + (b.ecgOffset.map { String(format: " ecg_offset=%.2f", $0) } ?? "")
+                + (b.strapMissed ? " strap_missed=true" : "")
         }
         switch self {
         case .ectopic(let b):

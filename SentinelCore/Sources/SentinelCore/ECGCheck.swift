@@ -316,6 +316,93 @@ public struct ECGWindow: Sendable {
             step: abs(after - before), isLocalPeak: localPeak))
     }
 
+    // MARK: - Beats the strap missed (Pan–Tompkins)
+
+    public enum MissedBeatSearch: Equatable, Sendable {
+        /// The ECG doesn't reach the end of the span yet (it arrives in frames, the strap's beat later).
+        case notYet
+        /// Movement, noise or a gap: the ECG can't say.
+        case unreadable
+        /// Clean ECG. `beats` (possibly none) lie strictly inside; `start` and `end` are the bounding
+        /// R peaks as the ECG places them. All on the ECG clock.
+        case found(start: Double, beats: [Double], end: Double)
+    }
+
+    /// A QRS this strong (times the bounding beats' energy) counts. The strap-missed extra beats on
+    /// Dec 6 and Dec 18 scored 0.35–1.0; T waves 0.004–0.04 in 99% of beats on four nights, P waves less.
+    static let missedBeatEnergy = 0.15
+    /// Down to this, it counts if it also stands well above the T wave: a small, wide, inverted extra
+    /// beat rises slowly (Dec 12, 15:51:00: 0.08).
+    static let missedBeatLowEnergy = 0.05
+    /// Earliest a missed beat can follow the last one, and latest before the next (s).
+    static let missedBeatMinCoupling = 0.3
+    static let missedBeatMinBeforeNext = 0.25
+
+    /// QRS complexes inside the strap interval from `start` to `end` (ECG clock) that the strap never
+    /// reported: the Pan–Tompkins search-back between two known beats. The QRS energy (3-sample
+    /// smoothing, five-point derivative, squared, integrated over 150 ms) picks out a QRS whether
+    /// upright or inverted, narrow or wide; the threshold is 15% of the two bounding beats' energy, or
+    /// 5% for a spike at least 0.15 R-heights taller than the closing beat's T wave. Each must also be
+    /// at least `beatLevel` tall, and nothing else beat-sized may be unexplained.
+    public func missedQRS(from start: Double, to end: Double) -> MissedBeatSearch {
+        let a = start - 0.6, b = end + 0.6
+        guard let last = times.last, last >= end - 5, let first = times.first, first <= a else { return .unreadable }
+        guard let analysed = analysedUntil, analysed >= b else { return .notYet }
+        guard let c = context(from: a, to: b), !c.artifact else { return .unreadable }
+        let tol = Self.beatTolerance
+        guard c.deflection(at: start, tolerance: tol) >= Self.beatLevel,
+              c.deflection(at: end, tolerance: tol) >= Self.beatLevel else { return .unreadable }
+        let r0 = c.peak(near: start, tolerance: tol), r1 = c.peak(near: end, tolerance: tol)
+
+        // Pan–Tompkins energy over the span.
+        let h = c.h
+        var smooth = h
+        for k in 1..<(h.count - 1) { smooth[k] = (h[k - 1] + h[k] + h[k + 1]) / 3 }
+        var energy = [Double](repeating: 0, count: h.count)
+        var window = 0.0
+        let n = 20   // 150 ms at 130 Hz
+        var squared = [Double](repeating: 0, count: h.count)
+        for k in 4..<h.count {
+            let d = (2 * smooth[k] + smooth[k - 1] - smooth[k - 3] - 2 * smooth[k - 4]) / 8
+            squared[k] = d * d
+        }
+        for k in 0..<h.count {
+            window += squared[k]
+            if k >= n { window -= squared[k - n] }
+            energy[k] = window / Double(n)
+        }
+        func peakEnergy(after r: Double) -> Double {
+            c.t.indices.filter { c.t[$0] >= r - 0.02 && c.t[$0] <= r + 0.2 }.map { energy[$0] }.max() ?? 0
+        }
+        let ref = min(peakEnergy(after: r0), peakEnergy(after: r1))
+        guard ref > 0 else { return .unreadable }
+        let tWave = c.largestDeflection(from: r1 + 0.15, to: r1 + 0.5)?.size ?? 0
+
+        // Energy peaks (the highest within 0.2 s) strong enough, each traced back to its R peak.
+        var candidates: [(t: Double, energy: Double)] = []
+        for k in c.t.indices where energy[k] >= Self.missedBeatLowEnergy * ref {
+            let near = c.t.indices.filter { abs(c.t[$0] - c.t[k]) <= 0.2 }
+            guard near.allSatisfy({ energy[$0] <= energy[k] }) else { continue }
+            let back = c.t.indices.filter { c.t[$0] >= c.t[k] - 0.17 && c.t[$0] <= c.t[k] }
+            guard let r = back.max(by: { c.v[$0] < c.v[$1] }) else { continue }
+            let rt = c.t[r]
+            guard rt >= r0 + Self.missedBeatMinCoupling, rt <= r1 - Self.missedBeatMinBeforeNext,
+                  c.v[r] >= Self.beatLevel, candidates.last.map({ rt - $0.t > 0.25 }) ?? true else { continue }
+            guard energy[k] >= Self.missedBeatEnergy * ref || c.v[r] >= tWave + 0.15 else { continue }
+            candidates.append((rt, energy[k]))
+        }
+        // A weak one close to a strong beat is that beat's onset or a P wave, not a beat of its own
+        // (Dec 12, 21:49:07: a notch 0.37 s before a big inverted extra beat).
+        let strong = [r0, r1] + candidates.filter { $0.energy >= Self.missedBeatEnergy * ref }.map(\.t)
+        let beats = candidates.filter { cand in
+            cand.energy >= Self.missedBeatEnergy * ref || strong.allSatisfy { abs($0 - cand.t) >= 0.6 }
+        }.map(\.t)
+        let known = [r0, r1] + beats
+        if c.noiseFloor(excluding: known) > Self.maxNoiseFloor { return .unreadable }
+        guard c.strays(from: start - 0.4, to: end + 0.4, explainedBy: known).isEmpty else { return .unreadable }
+        return .found(start: r0, beats: beats, end: r1)
+    }
+
     // MARK: - Beat shape
 
     public enum Shape: Sendable, Equatable { case normal, different, unknown }
