@@ -4,7 +4,7 @@ import Testing
 
 /// Synthetic H10 accelerometer at 25 Hz (milli-g), shaped like the Dec 18 and Dec 20 recordings.
 struct SyntheticACC {
-    enum Pose { case lyingPropped, lyingFlat, standing, walking, sittingReclined }
+    enum Pose { case lyingPropped, lyingFlat, standing, walking, sittingReclined, leftSide, rightSide, leftSideFlat }
     var times: [Double] = []
     var samples: [PolarPMD.ACCSample] = []
     var t: Double
@@ -23,6 +23,9 @@ struct SyntheticACC {
             case .lyingPropped: (x, y, z) = (-250, 22, 952)
             case .lyingFlat: (x, y, z) = (-30, 40, 980)
             case .sittingReclined: (x, y, z) = (-680, 85, 695)
+            case .leftSide: (x, y, z) = (-450, -860, 100)
+            case .rightSide: (x, y, z) = (-300, 930, -30)
+            case .leftSideFlat: (x, y, z) = (-60, -970, 90)
             case .standing: (x, y, z) = (-965, 0, 210)
             case .walking:
                 // Steps at 1.8 Hz bounce along the torso; the body sways side to side at half that.

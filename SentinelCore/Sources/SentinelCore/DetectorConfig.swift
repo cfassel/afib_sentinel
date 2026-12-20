@@ -84,6 +84,15 @@ public struct DetectorConfig: Codable, Sendable, Equatable {
     /// Alarm when no data arrives for this long.
     public var signalLossSeconds: Double = 180
 
+    // MARK: Position (asleep, with a bedtime calibration)
+    // Rolling onto the right side or lying flat came before onsets on Nov 24, Dec 8 and Dec 15.
+    public var rightSideAlarmEnabled = true
+    /// On the right side this long sounds the position alarm...
+    public var rightSideSeconds: Double = 15
+    public var flatAlarmEnabled = true
+    /// ...and so does lying flat (lower than halfway between the calibrated flat and propped angles) this long.
+    public var flatSeconds: Double = 60
+
     // MARK: Possible AFib
     // Every measure is relative to the rate: at 150 bpm AFib's intervals shrink, and fixed thresholds
     // (RMSSD over 100 ms) called it regular (Dec 16, 10:14 pm).

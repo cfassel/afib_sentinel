@@ -54,11 +54,13 @@ public enum AlarmKind: String, Codable, Sendable, CaseIterable {
     case afibOnset
     case lowRate
     case signalLost
+    /// Asleep on the right side, or lying flat. Stops once you roll off.
+    case position
 
     /// A more urgent trigger while an alarm sounds takes it over (its title and sound).
     public var severity: Int {
         switch self {
-        case .lowRate: 0
+        case .lowRate, .position: 0
         case .earlyWarning, .denseBurst: 1
         case .burst: 2
         case .afibOnset: 3
@@ -74,6 +76,7 @@ public enum AlarmKind: String, Codable, Sendable, CaseIterable {
         case .afibOnset: "Possible AFib"
         case .lowRate: "Low heart rate"
         case .signalLost: "No signal from strap"
+        case .position: "Change position"
         }
     }
 }
@@ -135,6 +138,10 @@ public enum DetectorEvent: Sendable, Hashable {
     case rateChange(t: Double, baselineMs: Double)
     /// Stretch of unusable signal; detection was paused.
     case noise(start: Double, end: Double)
+    /// A new posture, held 5 still seconds; `t` is when it began.
+    case posture(t: Double, reading: PostureReading)
+    /// Off the right side and no longer flat: the position alarm can stop.
+    case positionCleared(t: Double)
 
     public var t: Double {
         switch self {
@@ -145,6 +152,7 @@ public enum DetectorEvent: Sendable, Hashable {
         case .afibOnset(let e), .afibLongEpisode(let e): e.confirmedAt
         case .afibEnd(let e): e.end ?? e.confirmedAt
         case .lowRate(let t, _, _), .signalLost(let t, _), .signalRestored(let t, _), .rateChange(let t, _): t
+        case .posture(let t, _), .positionCleared(let t): t
         }
     }
 }
@@ -213,6 +221,13 @@ extension DetectorEvent {
             return EventRecord(t: t, type: "baseline_reset", detail: "baseline_ms=\(f(b))")
         case .noise(let start, let end):
             return EventRecord(t: start, type: "noise", detail: String(format: "duration_s=%.0f", end - start))
+        case .posture(let t, let r):
+            var d = String(format: "incline=%.0f roll=%.0f", r.incline, r.roll)
+            if let flat = r.flat { d += flat ? " flat=true" : " flat=false" }
+            if !r.calibrated { d += " calibrated=false" }
+            return EventRecord(t: t, type: "posture", subtype: r.posture.rawValue, detail: d)
+        case .positionCleared(let t):
+            return EventRecord(t: t, type: "position_ok")
         }
     }
 }

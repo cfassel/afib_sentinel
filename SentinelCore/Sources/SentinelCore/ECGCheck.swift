@@ -556,7 +556,7 @@ extension RhythmDetector {
             if a < accTimes.count, accTimes[a] <= b.t {
                 var end = a
                 while end < accTimes.count, accTimes[end] <= b.t { end += 1 }
-                processACC(times: Array(accTimes[a..<end]), samples: Array(accSamples[a..<end]))
+                out += processACC(times: Array(accTimes[a..<end]), samples: Array(accSamples[a..<end]))
                 a = end
             }
             out += process(b)

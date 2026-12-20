@@ -97,6 +97,26 @@ public struct MotionTracker: Sendable {
         return .lying
     }
 
+    /// Mean gravity over the `seconds` up to `time` if the wearer held still (total acceleration
+    /// wobbling under 30 mg; lying still gave 3–8), else nil.
+    public func stillGravity(at time: Double, seconds: Double = 3) -> Gravity? {
+        let lo = firstIndex(atOrAfter: time - seconds)
+        let hi = firstIndex(atOrAfter: time + 1e-6)
+        guard hi - lo >= 20, t[hi - 1] >= time - 1 else { return nil }
+        var sx: Double = 0, sy: Double = 0, sz: Double = 0, sm: Double = 0, smm: Double = 0
+        for k in lo..<hi {
+            let (a, b, c) = (Double(x[k]), Double(y[k]), Double(z[k]))
+            sx += a; sy += b; sz += c
+            let m = (a * a + b * b + c * c).squareRoot()
+            sm += m
+            smm += m * m
+        }
+        let n = Double(hi - lo)
+        let mean = sm / n
+        guard (max(0, smm / n - mean * mean)).squareRoot() < 30 else { return nil }
+        return Gravity(x: sx / n, y: sy / n, z: sz / n)
+    }
+
     private func firstIndex(atOrAfter time: Double, from: Int = 0) -> Int {
         var lo = from, hi = t.count
         while lo < hi {

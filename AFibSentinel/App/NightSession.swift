@@ -29,6 +29,8 @@ final class NightSession {
     private(set) var sessionInfo: SessionInfo?
     /// Asleep (alarms sound) or awake (alerts only vibrate). Can be switched while recording.
     private(set) var mode: SessionMode = .night
+    /// A bedtime posture calibration under way (or just finished, for its sheet to show).
+    private(set) var calibrator: PostureCalibrator?
 
     /// The last few seconds of ECG for the live strip (redraws on its own; not observed).
     @ObservationIgnored let liveECG = LiveECG()
@@ -178,6 +180,24 @@ final class NightSession {
     private func configureDetectorMode() {
         detector?.asleep = mode == .night
         detector?.assumedAlarmSeconds = mode == .day ? AlarmController.buzzFor : nil
+        detector?.postureCalibration = settings.app.postureCalibration
+    }
+
+    // MARK: - Posture calibration
+
+    /// Starts (or restarts) the guided calibration; the strap's accelerometer feeds it.
+    func startCalibration() { calibrator = PostureCalibrator() }
+
+    func endCalibration() { calibrator = nil }
+
+    private func feedCalibration(times: [Double], samples: [PolarPMD.ACCSample]) {
+        guard var c = calibrator, c.step != nil else { return }
+        c.append(times: times, samples: samples)
+        calibrator = c
+        guard let result = c.calibration else { return }
+        settings.app.postureCalibration = result
+        detector?.postureCalibration = result
+        log(EventRecord(t: result.t, type: "posture_calibration", detail: result.eventDetail))
     }
 
     /// The detector settings for this session. Alarms (asleep) and alerts (awake) come at any time
@@ -221,6 +241,8 @@ final class NightSession {
         case walked
         /// The button offered after `WalkCheck.escapeAfter` without reaching the steps.
         case escape
+        /// Rolled off the right side or propped back up (position alarm).
+        case rolled
     }
 
     func dismissAlarm(by how: AlarmStop = .tap) {
@@ -239,19 +261,20 @@ final class NightSession {
 
     /// Steps toward stopping the alarm on screen, or nil when its button stops it.
     var walkProgress: WalkProgress? {
-        guard let a = activeAlarm, a.kind != .signalLost, walk.state == .counting, let since = walk.startedAt else { return nil }
+        guard let a = activeAlarm, a.kind != .signalLost, a.kind != .position, walk.state == .counting, let since = walk.startedAt else { return nil }
         return WalkProgress(steps: walk.steps, goal: walk.goal, since: since)
     }
 
     /// Why the button stops this alarm although walking was asked for (no step counting).
     var walkUnavailable: String? {
-        guard let a = activeAlarm, a.kind != .signalLost, case .unavailable(let why) = walk.state else { return nil }
+        guard let a = activeAlarm, a.kind != .signalLost, a.kind != .position, case .unavailable(let why) = walk.state else { return nil }
         return why
     }
 
-    /// Steps that stop this alarm: asleep, heart alarms only. A lost signal needs the strap seen to.
+    /// Steps that stop this alarm: asleep, heart alarms only. A lost signal needs the strap seen to,
+    /// and the position alarm stops when you roll over.
     private func walkGoal(for a: AlarmTrigger) -> Int {
-        guard mode == .night, a.kind != .signalLost else { return 0 }
+        guard mode == .night, a.kind != .signalLost, a.kind != .position else { return 0 }
         return settings.app.walkStepsToStop
     }
 
@@ -269,6 +292,7 @@ final class NightSession {
     /// Settings changed mid-night: apply the new thresholds to the running detector.
     func applySettings() {
         detector?.config = detectorConfig()
+        detector?.postureCalibration = settings.app.postureCalibration
         configureAlarms()
         ble.wantECG = settings.app.recordECG
         ble.wantACC = settings.app.recordACC
@@ -312,8 +336,10 @@ final class NightSession {
         let times = accClock.sampleTimes(lastSensorNs: f.sensorTimestampNs, count: f.samples.count,
                                          sampleRate: Double(PolarH10Client.accSampleRate))
         recorder.writeACC(times: times, samples: f.samples)
-        // Asleep, an alarm turns into one buzz if the strap shows you already up and walking.
-        detector?.processACC(times: times, samples: f.samples)
+        feedCalibration(times: times, samples: f.samples)
+        // Posture, the position alarm, and whether you're up and walking (which turns an alarm into a buzz).
+        let ev = detector?.processACC(times: times, samples: f.samples) ?? []
+        if !ev.isEmpty { handle(ev) }
     }
 
     private func linkChanged(_ link: PolarH10Client.Link) {
@@ -377,6 +403,11 @@ final class NightSession {
             case .alarmSuppressed(let a, .walking):
                 // Asleep but already up and walking, which is what the alarm would ask for.
                 alarms.nudge(a)
+            case .alarmExtended(let a) where a.kind == .position && activeAlarm?.kind == .position:
+                // Off the right side but still flat, or the other way round: the screen says so.
+                activeAlarm = a
+            case .positionCleared:
+                if activeAlarm?.kind == .position { dismissAlarm(by: .rolled) }
             case .afibOnset(let ep):
                 recorder?.update { $0.afibEpisodes += 1 }
                 if ep.inProgressAtRecordingStart {

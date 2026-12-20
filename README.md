@@ -62,6 +62,19 @@ buzzes once and shows a lock-screen notice instead (`alarm_suppressed` with `wal
 torso upright and moving for most of the last 12 s, so standing still and then moving as the extra beat
 comes still sounds the alarm. With no accelerometer data, every trigger sounds.
 
+## Position alarm
+
+Rolling onto the right side or lying flat can come before an onset, so asleep, lying on your right side for
+15 s or flat for 1 minute sounds an alarm that stops by itself once you roll over (Settings › Position
+alarm). It needs a calibration: start the night, then **Calibrate** on the Record tab and follow four steps
+of about 6 s each (propped up as you sleep, flat on your back, left side, right side). That tells Sentinel
+which way round the strap sits, which side is which, and your propped angle: lower than halfway between
+your flat and propped angles counts as flat. It's kept for later nights; if the strap later sits the other
+way up, the alarm stays off until you calibrate again. A position counts once it has held 5 still
+seconds, and only still seconds count towards the alarm. A heart alarm always comes first. The alarm's
+Stop button is for a strap that misreads: it silences it until you next roll right or lie flat. Every
+change of position is logged (`posture` events), calibrated or not.
+
 ## Possible AFib
 
 A 30-second window looks like AFib when its intervals vary a lot (standard deviation over 12% of the mean
@@ -108,6 +121,9 @@ Add `acc.csv` too and alarms while you were up and walking become buzzes (📳),
 (`--awake` replays an awake recording). Each alarm is taken to sound for 45 s, about how long walking it off
 takes (`--alarm-seconds`), and triggers meanwhile extend it. `--config settings.json` reads detector
 settings as JSON, e.g. `{"earlyWarningCount":2,"earlyWarningWindowSeconds":480}` to match the phone.
+Add the recording's `events.csv` to use its posture calibration (or give one with `--calibration
+"propped=x,y,z flat=… left=… right=…"`), which turns on the position alarm; `--posture` lists every
+change of position.
 
 `sentinel-replay` prints every alarm, buzz, episode and noisy stretch it would have produced. Add `--beats` to
 list each flagged beat, `--suppressed` to see alarms held back by an unreadable ECG or extended while one was
@@ -142,5 +158,8 @@ present.
   upright, 50 mg of wobble), checked against every alarm on the Dec 10–20 recordings but tuned on Dec 18
   and Dec 20. Buzzes and extended alarms are logged at most once a minute per alarm kind.
 - Possible AFib is called from the R-R intervals alone. Checking each beat for a P wave isn't built yet.
-- Not built yet: the position alert, the night report PDF, sleep stages,
+- The position alarm's thresholds were checked on the Dec 18–19 night with a calibration pieced together
+  from other nights; it hasn't run with a real bedtime calibration yet. Bending over logs as face down
+  (which never counts as flat).
+- Not built yet: the night report PDF, sleep stages,
   iCloud backup.

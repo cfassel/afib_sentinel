@@ -213,6 +213,7 @@ private struct MonitorView: View {
                 heartRate
                 LiveECGView()
                 counts
+                PositionRow()
                 Tachogram(beats: session.recentBeats)
                     .frame(height: 150)
                 if session.sessionInfo != nil, !session.isDemo {
@@ -442,8 +443,12 @@ enum EventStyle {
             e.detail.hasPrefix("walking: ") ? "Buzz only, you were up and walking (\(e.detail.dropFirst(9)))"
                 : "Alarm held (\(e.detail.replacingOccurrences(of: "ecgUnreadable", with: "ECG unreadable, probably movement")))"
         case "alarm_extended": "Alarm kept going (\(e.detail))"
+        case "posture": PostureText.event(e)
+        case "position_ok": "Off the right side and not flat"
+        case "posture_calibration": "Positions calibrated"
         case "alarm_dismissed":
-            e.detail.contains("by=walked") ? "Alarm stopped: you walked \(Int(SessionLoader.value("steps", in: e.detail) ?? 0)) steps"
+            e.detail.contains("by=rolled") ? "Position alarm stopped: you rolled over"
+                : e.detail.contains("by=walked") ? "Alarm stopped: you walked \(Int(SessionLoader.value("steps", in: e.detail) ?? 0)) steps"
                 : e.detail.contains("by=escape") ? "Alarm stopped without walking (\(Int(SessionLoader.value("steps", in: e.detail) ?? 0)) steps)"
                 : "Alarm dismissed"
         case "alarm_volume": "Alarm volume (\(e.detail))"
@@ -490,6 +495,146 @@ enum EventStyle {
         case "afib_end", "signal_restored": .green
         case "note": .cyan
         default: .secondary
+        }
+    }
+}
+
+// MARK: - Posture
+
+enum PostureText {
+    static func name(_ p: Posture) -> String {
+        switch p {
+        case .upright: "Up"
+        case .back: "On your back"
+        case .left: "On your left side"
+        case .right: "On your right side"
+        case .front: "Face down"
+        case .side: "On your side"
+        }
+    }
+
+    static func describe(_ r: PostureReading) -> String {
+        guard r.posture != .upright else { return "Up" }
+        return name(r.posture) + (r.flat == true ? ", flat" : "") + String(format: ", raised %.0f°", r.incline)
+    }
+
+    /// "On your right side, flat (raised 12°)" from a posture event.
+    static func event(_ e: EventRecord) -> String {
+        let p = Posture(rawValue: e.subtype).map(name) ?? e.subtype
+        let flat = e.detail.contains("flat=true") ? ", flat" : ""
+        let incline = SessionLoader.value("incline", in: e.detail).map { String(format: " (raised %.0f°)", $0) } ?? ""
+        return p + flat + incline
+    }
+}
+
+/// Tonight's posture, and the way into calibrating it.
+private struct PositionRow: View {
+    @Environment(NightSession.self) private var session
+    @Environment(PolarH10Client.self) private var ble
+    @State private var calibrating = false
+
+    var body: some View {
+        HStack {
+            Image(systemName: "bed.double")
+            VStack(alignment: .leading, spacing: 2) {
+                Text(session.snapshot.posture.map(PostureText.describe) ?? "Position: waiting for the accelerometer")
+                Text(status).font(.caption).foregroundStyle(session.settings.app.postureCalibration == nil ? .orange : .secondary)
+            }
+            Spacer()
+            Button("Calibrate") { calibrating = true }
+                .buttonStyle(.bordered)
+                .disabled(!ble.accStreaming || session.isDemo)
+        }
+        .font(.footnote)
+        .sheet(isPresented: $calibrating) { CalibrationSheet() }
+    }
+
+    private var status: String {
+        guard let c = session.settings.app.postureCalibration else {
+            return ble.accStreaming ? "Not calibrated: no position alarm" : "Accelerometer off (Settings › Recording)"
+        }
+        if session.snapshot.posture?.calibrated == false, session.snapshot.posture?.posture != .upright {
+            return "Strap sits differently from the calibration: calibrate again"
+        }
+        let when = Date(timeIntervalSince1970: c.t)
+        return Date().timeIntervalSince(when) < 12 * 3600 ? "Calibrated tonight" : "Calibrated \(when.formatted(date: .abbreviated, time: .omitted))"
+    }
+}
+
+/// Guided bedtime calibration: propped, flat, left side, right side, about 6 s each.
+private struct CalibrationSheet: View {
+    @Environment(NightSession.self) private var session
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 24) {
+                if let c = session.calibrator {
+                    if let result = c.calibration {
+                        done(result)
+                    } else if let problem = c.problem {
+                        failed(problem)
+                    } else if let step = c.step {
+                        stepView(step, c)
+                    }
+                }
+            }
+            .padding()
+            .frame(maxHeight: .infinity, alignment: .top)
+            .navigationTitle("Calibrate positions")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
+            .sensoryFeedback(.success, trigger: session.calibrator?.step)
+        }
+        .onAppear { session.startCalibration() }
+        .onDisappear { session.endCalibration() }
+    }
+
+    private func stepView(_ step: PostureCalibrator.Step, _ c: PostureCalibrator) -> some View {
+        let (title, detail) = Self.instructions(step)
+        return VStack(spacing: 16) {
+            Text("Step \(step.rawValue + 1) of \(PostureCalibrator.Step.allCases.count)").font(.subheadline).foregroundStyle(.secondary)
+            Text(title).font(.title.bold()).multilineTextAlignment(.center)
+            Text(detail).multilineTextAlignment(.center).foregroundStyle(.secondary)
+            ProgressView(value: c.stepProgress).padding(.horizontal, 40)
+            if let waiting = c.waitingFor { Text(waiting).foregroundStyle(.orange) }
+            Text("Hold the phone where you can see it. Each step takes about 6 seconds once you're still.")
+                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }
+    }
+
+    static func instructions(_ step: PostureCalibrator.Step) -> (String, String) {
+        switch step {
+        case .propped: ("Lie back propped up", "On your back, on your wedge or pillows, the way you sleep.")
+        case .flat: ("Now lie flat on your back", "Without the wedge or pillows, as flat as you can.")
+        case .left: ("Roll onto your left side", "")
+        case .right: ("Roll onto your right side", "")
+        }
+    }
+
+    private func done(_ c: PostureCalibration) -> some View {
+        VStack(spacing: 16) {
+            Image(systemName: "checkmark.circle.fill").font(.system(size: 60)).foregroundStyle(.green)
+            Text("Calibrated").font(.title.bold())
+            if let flat = c.flatBelow {
+                Text(String(format: "Propped up you're raised %.0f°, flat %.0f°. Lower than %.0f° counts as flat.", c.propped.incline, c.flat.incline, flat))
+            } else {
+                Text(String(format: "Propped (%.0f°) and flat (%.0f°) look too alike, so there's no lying-flat alarm.", c.propped.incline, c.flat.incline))
+                    .foregroundStyle(.orange)
+            }
+            Text("Asleep, the alarm sounds after \(Int(session.settings.detector.rightSideSeconds)) s on your right side or \(Int(session.settings.detector.flatSeconds / 60)) min flat, and stops once you roll over. Lie back the way you sleep.")
+                .foregroundStyle(.secondary)
+            Button("Done") { dismiss() }.buttonStyle(.borderedProminent)
+        }
+        .multilineTextAlignment(.center)
+    }
+
+    private func failed(_ problem: String) -> some View {
+        VStack(spacing: 16) {
+            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 50)).foregroundStyle(.orange)
+            Text("Not calibrated").font(.title2.bold())
+            Text(problem).multilineTextAlignment(.center)
+            Button("Try again") { session.startCalibration() }.buttonStyle(.borderedProminent)
         }
     }
 }

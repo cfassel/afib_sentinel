@@ -20,6 +20,9 @@ struct AppSettings: Codable, Equatable {
     var walkStepsToStop = 40
     /// Soft chime when the low-rate rule trips (it's always logged).
     var chimeOnLowRate = false
+    /// Where gravity points propped up, flat and on each side (Record tab › Calibrate positions).
+    /// Without it there's no position alarm.
+    var postureCalibration: PostureCalibration?
     /// One-tap notes on the Notes tab, in display order.
     var quickNotes = ["Felt flutter", "Ate", "Coffee", "Alcohol", "Rolled over", "Woke up", "Shower", "Got up"]
 }

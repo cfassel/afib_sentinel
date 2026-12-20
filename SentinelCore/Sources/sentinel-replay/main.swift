@@ -6,12 +6,15 @@ import SentinelCore
 //   swift run sentinel-replay <rr.csv> [more.csv ...] [ecg.csv ...] [acc.csv] [--from HH:MM] [--to HH:MM]
 //                             [--beats] [--suppressed] [--events-csv out.csv] [--tz America/Los_Angeles]
 //                             [--config settings.json] [--awake] [--alarm-seconds 45]
+//                             [events.csv | --calibration "propped=x,y,z flat=… left=… right=…"] [--posture]
 //
 // Several files are concatenated in time order (e.g. Dec 6 + Dec 7 for one continuous episode).
 // ECG files (t_utc_ms + uv columns) are recognised by their header and used to check pauses and extra beats.
 // acc.csv (t_utc_ms,x_mg,...) tells whether the wearer was up and walking, which turns an alarm into one buzz.
 // Alarms are taken to sound for --alarm-seconds (walking 40 steps took 26–89 s on the phone), and
 // triggers meanwhile extend them. --config reads detector settings as JSON (missing keys keep defaults).
+// A recording's events.csv supplies its posture calibration (the last one in it), which turns on the
+// position alarm; --posture lists every change of posture.
 
 var files: [String] = []
 var from: Int?
@@ -23,6 +26,8 @@ var tzOverride: TimeZone?
 var configPath: String?
 var awake = false
 var alarmSeconds = 45.0
+var showPosture = false
+var calibration: PostureCalibration?
 
 var args = CommandLine.arguments.dropFirst().makeIterator()
 func hhmm(_ s: String?) -> Int? {
@@ -40,8 +45,10 @@ while let a = args.next() {
     case "--config": configPath = args.next()
     case "--awake": awake = true
     case "--alarm-seconds": alarmSeconds = args.next().flatMap(Double.init) ?? alarmSeconds
+    case "--posture": showPosture = true
+    case "--calibration": calibration = args.next().flatMap { PostureCalibration(eventDetail: $0, t: 0) }
     case "-h", "--help":
-        print("usage: sentinel-replay <rr.csv>... [ecg.csv ...] [acc.csv] [--from HH:MM] [--to HH:MM] [--beats] [--suppressed] [--events-csv out.csv] [--tz ID] [--config settings.json] [--awake] [--alarm-seconds S]")
+        print("usage: sentinel-replay <rr.csv>... [ecg.csv ...] [acc.csv] [events.csv] [--from HH:MM] [--to HH:MM] [--beats] [--suppressed] [--events-csv out.csv] [--tz ID] [--config settings.json] [--awake] [--alarm-seconds S] [--calibration \"propped=x,y,z flat=… left=… right=…\"] [--posture]")
         exit(0)
     default: files.append(a)
     }
@@ -63,6 +70,16 @@ for f in files {
         continue
     }
     let text = String(decoding: data, as: UTF8.self)
+    if text.hasPrefix("time_local,t_utc_ms,type") {
+        // Sentinel's events.csv: take its last posture calibration.
+        for line in text.split(separator: "\n") where line.contains(",posture_calibration,") {
+            let cols = line.split(separator: ",", maxSplits: 5, omittingEmptySubsequences: false)
+            guard cols.count == 6, let ms = Double(cols[1]) else { continue }
+            let detail = cols[5].trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+            if let c = PostureCalibration(eventDetail: detail, t: ms / 1000) { calibration = calibration.map { $0.t > c.t ? $0 : c } ?? c }
+        }
+        continue
+    }
     if ECGImport.looksLikeECG(text[...]) {
         ecgParts.append(ECGImport.parse(text))
         continue
@@ -99,7 +116,8 @@ guard let first = samples.first, let last = samples.last else { print("No beats 
 print("Replaying \(samples.count) beats, \(when(first.t)) – \(when(last.t)) (\(timeZone.identifier))"
       + (ecgTimes.isEmpty ? "" : ", ECG \(when(ecgTimes.first!)) – \(when(ecgTimes.last!))")
       + (accTimes.isEmpty ? ", no accelerometer (every trigger alarms)" : ", accelerometer \(when(accTimes.first!)) – \(when(accTimes.last!))")
-      + (awake ? ", awake" : ", asleep") + String(format: ", alarms last %.0f s", alarmSeconds) + "\n")
+      + (awake ? ", awake" : ", asleep") + String(format: ", alarms last %.0f s", alarmSeconds)
+      + (calibration == nil ? ", no posture calibration (no position alarm)" : ", posture calibrated") + "\n")
 
 // Like the app, alarm at any time of day.
 var replayConfig = DetectorConfig()
@@ -108,6 +126,7 @@ replayConfig.quietWindow = .allDay
 var detector = RhythmDetector(config: replayConfig, timeZone: timeZone)
 detector.asleep = !awake
 detector.assumedAlarmSeconds = alarmSeconds
+detector.postureCalibration = calibration
 var all: [DetectorEvent] = []
 let started = Date()
 all = detector.replay(beats: samples, ecgTimes: ecgTimes, ecgMicrovolts: ecgMicrovolts, accTimes: accTimes, accSamples: accSamples)
@@ -178,6 +197,12 @@ for e in all {
     case .noise(let s, let e):
         noiseSeconds += e - s
         if e - s >= 60 { print("〰  \(when(s))  noisy signal for \(dur(e - s)), detection paused") }
+    case .posture(let t, let r):
+        guard showPosture else { continue }
+        let flat = r.flat == true ? ", flat" : ""
+        print(String(format: "🛏  %@  %@%@ (raised %.0f°, rolled %.0f°)", when(t), r.posture.rawValue, flat, r.incline, r.roll))
+    case .positionCleared(let t):
+        print("🛏  \(when(t))  off the right side and not flat: position alarm stops")
     case .artifact:
         break
     }

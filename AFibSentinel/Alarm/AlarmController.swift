@@ -235,15 +235,23 @@ final class AlarmController {
         // pattern halfway up the ramp. Lost signal keeps its own sound so it's recognisable.
         let (startFile, laterFile): (String, String) = switch trigger.kind {
         case .signalLost: ("signal_lost", "signal_lost")
+        case .position: ("warning", "warning")
         case .burst, .afibOnset: ("alarm", "alarm")
         default: ("warning", "alarm")
         }
-        let title = trigger.kind == .signalLost ? "Strap signal lost" : "Get up and walk"
-        let body = trigger.kind == .signalLost
-            ? "No heartbeat data for 3 minutes. Check the strap."
-            : "\(trigger.kind.title): \(trigger.reason)"
+        let title = switch trigger.kind {
+        case .signalLost: "Strap signal lost"
+        case .position: "Change position"
+        default: "Get up and walk"
+        }
+        let body = switch trigger.kind {
+        case .signalLost: "No heartbeat data for 3 minutes. Check the strap."
+        case .position: trigger.reason
+        default: "\(trigger.kind.title): \(trigger.reason)"
+        }
         alarmText = (title, body, laterFile)
-        let howToStop = walkGoal > 0 ? "Walk \(walkGoal) steps with your phone to stop it." : "Tap to open."
+        let howToStop = walkGoal > 0 ? "Walk \(walkGoal) steps with your phone to stop it."
+            : trigger.kind == .position ? "Roll over to stop it." : "Tap to open."
 
         let s = AVAudioSession.sharedInstance()
         try? s.setCategory(.playback, mode: .default, options: [])

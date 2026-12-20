@@ -62,6 +62,21 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Toggle("Right side", isOn: $store.detector.rightSideAlarmEnabled)
+                    Stepper("after \(Int(store.detector.rightSideSeconds)) s", value: $store.detector.rightSideSeconds, in: 5...120, step: 5)
+                        .disabled(!store.detector.rightSideAlarmEnabled)
+                    Toggle("Lying flat", isOn: $store.detector.flatAlarmEnabled)
+                    MinutesStepper(title: "after", seconds: $store.detector.flatSeconds, range: 1...10)
+                        .disabled(!store.detector.flatAlarmEnabled)
+                } header: {
+                    Text("Position alarm (asleep)")
+                } footer: {
+                    Text(store.app.postureCalibration == nil
+                         ? "Needs a calibration first: start the night, then Calibrate positions on the Record tab. It stops by itself once you roll over."
+                         : "Calibrated \(Date(timeIntervalSince1970: store.app.postureCalibration!.t).formatted(date: .abbreviated, time: .shortened)). It stops by itself once you roll over. Lying flat means lower than halfway between your calibrated flat and propped angles.")
+                }
+
+                Section {
                     Picker("Walk to stop an alarm", selection: $store.app.walkStepsToStop) {
                         Text("Off").tag(0)
                         ForEach([20, 40, 60, 100], id: \.self) { Text("\($0) steps").tag($0) }
@@ -92,7 +107,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Recording")
                 } footer: {
-                    Text("ECG is needed to check pauses and extra beats. The accelerometer turns an alarm into one buzz when you're already up and walking (off: every alarm sounds), and will drive the position alert. Paper scale draws the live ECG at 10 mm/mV on a 1 mm grid, so beat sizes compare like a printed ECG; off fits each 5 s to the strip's height.")
+                    Text("ECG is needed to check pauses and extra beats. The accelerometer turns an alarm into one buzz when you're already up and walking (off: every alarm sounds), and drives the position alarm. Paper scale draws the live ECG at 10 mm/mV on a 1 mm grid, so beat sizes compare like a printed ECG; off fits each 5 s to the strip's height.")
                 }
 
                 Section {

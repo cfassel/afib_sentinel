@@ -15,6 +15,8 @@ public struct DetectorSnapshot: Sendable, Equatable {
     public var signalLost = false
     /// Recent data is mostly noise (loose strap, movement): detection is paused.
     public var noisy = false
+    /// What the strap's accelerometer shows, held 5 still seconds.
+    public var posture: PostureReading?
 
     public init() {}
 }
@@ -77,6 +79,13 @@ public struct RhythmDetector: Sendable {
     private var sounding: (since: Double, severity: Int)?
     /// Posture and walking, from the strap's accelerometer.
     private var motion = MotionTracker()
+    private var posture = PostureWatch()
+    private enum PositionProblem { case rightSide, flat }
+    /// The position alarm raised and not yet cleared by rolling off.
+    private var positionAlarm: PositionProblem?
+    /// Which way the strap sits and what the wearer's sides and propped angle look like (bedtime
+    /// calibration). Without one, postures are logged but no position alarm sounds.
+    public var postureCalibration: PostureCalibration?
     private var recent = TimeWindow(span: 60)
     private var lowRateSince: Double?
     private var lowRateLogged = false
@@ -137,9 +146,53 @@ public struct RhythmDetector: Sendable {
     /// The sounding alarm was stopped (walked off or tapped): the next trigger starts a new one.
     public mutating func acknowledgeAlarm(at t: Double) { sounding = nil }
 
-    /// Accelerometer samples (seconds, milli-g) from the strap: whether the wearer is up and walking.
-    public mutating func processACC(times: [Double], samples: [PolarPMD.ACCSample]) {
+    /// Accelerometer samples (seconds, milli-g) from the strap: whether the wearer is up and walking,
+    /// their posture, and the position alarm.
+    public mutating func processACC(times: [Double], samples: [PolarPMD.ACCSample]) -> [DetectorEvent] {
         motion.append(times: times, samples: samples)
+        guard let t = times.last else { return [] }
+        var ev: [DetectorEvent] = []
+        let wasFlat = posture.current?.flat == true
+        let reading = motion.stillGravity(at: t).map { PostureMath.reading($0, calibration: postureCalibration, wasFlat: wasFlat) }
+        if let changed = posture.update(t: t, reading: reading) { ev.append(.posture(t: posture.since, reading: changed)) }
+        ev += checkPosition(at: t)
+        return ev
+    }
+
+    /// Asleep, with a calibration the strap still matches: on the right side for `rightSideSeconds`, or
+    /// flat for `flatSeconds`, sounds the position alarm. It clears once you're off the right side and
+    /// no longer flat (or awake).
+    private mutating func checkPosition(at t: Double) -> [DetectorEvent] {
+        guard let cur = posture.current else { return [] }
+        // The posture holds while you move; the last 12 s say whether you're up.
+        let activity = motion.activity(at: t)
+        let watching = asleep && cur.calibrated && activity != .walking && activity != .upright
+        let onRight = watching && config.rightSideAlarmEnabled && cur.posture == .right
+        let flat = watching && config.flatAlarmEnabled && PostureWatch.isFlat(cur)
+        var due: (PositionProblem, String)?
+        let rightFor = posture.confirmedAt - posture.since
+        if onRight, t - posture.confirmedAt < 2, rightFor >= config.rightSideSeconds {
+            due = (.rightSide, String(format: "On your right side for %.0f s", rightFor))
+        } else if flat, let since = posture.flatSince, t - posture.flatConfirmedAt < 2,
+                  posture.flatConfirmedAt - since >= config.flatSeconds {
+            due = (.flat, "Lying flat for \(Int((posture.flatConfirmedAt - since) / 60)) min")
+        }
+        if let raised = positionAlarm {
+            guard onRight || flat else {
+                positionAlarm = nil
+                if sounding?.severity == AlarmKind.position.severity { sounding = nil }
+                return [.positionCleared(t: t)]
+            }
+            // Off the right side but still flat (or the other way round): the alarm says so.
+            guard let (problem, reason) = due, problem != raised else { return [] }
+            positionAlarm = problem
+            return raise(.position, at: t, reason: reason)
+        }
+        guard let (problem, reason) = due else { return [] }
+        let ev = raise(.position, at: t, reason: reason)
+        // Only once it actually sounds: one held behind a heart alarm comes back when that one stops.
+        if ev.contains(where: { if case .alarm = $0 { true } else { false } }) { positionAlarm = problem }
+        return ev
     }
 
     /// What the accelerometer shows the wearer doing over the 12 s up to `t`.
@@ -361,6 +414,7 @@ public struct RhythmDetector: Sendable {
         }
         snap.signalLost = signalLost
         snap.noisy = noisy
+        snap.posture = posture.current
         return snap
     }
 

@@ -17,15 +17,15 @@ struct AlarmView: View {
 
     var body: some View {
         ZStack {
-            (alarm.kind == .signalLost ? Color.orange : Color.red)
+            (alarm.kind == .signalLost ? Color.orange : alarm.kind == .position ? Color.indigo : Color.red)
                 .opacity(pulse ? 0.95 : 0.7)
                 .ignoresSafeArea()
                 .animation(.easeInOut(duration: 0.8).repeatForever(), value: pulse)
             VStack(spacing: walk == nil ? 24 : 16) {
                 Spacer()
-                Image(systemName: alarm.kind == .signalLost ? "antenna.radiowaves.left.and.right.slash" : awake ? "waveform.path.ecg" : "figure.walk")
+                Image(systemName: icon)
                     .font(.system(size: walk == nil ? 90 : 60))
-                Text(alarm.kind == .signalLost ? "Check the strap" : awake ? "Heart alert" : "Get up and walk")
+                Text(headline)
                     .font(.system(size: 44, weight: .heavy))
                     .multilineTextAlignment(.center)
                 VStack(spacing: 6) {
@@ -55,15 +55,39 @@ struct AlarmView: View {
         .onAppear { pulse = true }
     }
 
-    private var button: some View {
-        Button(action: dismiss) {
-            Text(alarm.kind == .signalLost ? "OK, checking" : awake ? "Got it" : "I'm up")
-                .font(.title.bold())
-                .frame(maxWidth: .infinity, minHeight: 90)
+    private var icon: String {
+        switch alarm.kind {
+        case .signalLost: "antenna.radiowaves.left.and.right.slash"
+        case .position: "bed.double.fill"
+        default: awake ? "waveform.path.ecg" : "figure.walk"
         }
-        .buttonStyle(.borderedProminent)
-        .tint(.white)
-        .foregroundStyle(.black)
+    }
+
+    private var headline: String {
+        switch alarm.kind {
+        case .signalLost: "Check the strap"
+        case .position: alarm.reason.hasPrefix("Lying flat") ? "Prop yourself up" : "Roll off your right side"
+        default: awake ? "Heart alert" : "Get up and walk"
+        }
+    }
+
+    @ViewBuilder private var button: some View {
+        if alarm.kind == .position {
+            // It stops by itself once you roll over; this is for a strap that misreads.
+            Button("Stop", action: dismiss)
+                .font(.title3.bold())
+                .buttonStyle(.bordered)
+                .tint(.white)
+        } else {
+            Button(action: dismiss) {
+                Text(alarm.kind == .signalLost ? "OK, checking" : awake ? "Got it" : "I'm up")
+                    .font(.title.bold())
+                    .frame(maxWidth: .infinity, minHeight: 90)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.white)
+            .foregroundStyle(.black)
+        }
     }
 
     private func walkPanel(_ w: WalkProgress) -> some View {
@@ -101,6 +125,7 @@ struct AlarmView: View {
     private var footer: String {
         if awake { return "Felt it? Add a note on the Notes tab." }
         if alarm.kind == .signalLost { return "Sentinel keeps recording once the strap is back." }
+        if alarm.kind == .position { return "It stops by itself once you've rolled over. Stop silences it until you next roll onto your right side or lie flat." }
         return "New extra beats keep this alarm going. Once it stops, the next one sounds it again if you're lying down or still, and buzzes once if you're up and walking."
     }
 }
