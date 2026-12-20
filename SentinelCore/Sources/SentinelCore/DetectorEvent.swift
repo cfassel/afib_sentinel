@@ -47,6 +47,8 @@ public struct EctopicBeat: Codable, Sendable, Hashable {
     public var ecgOffset: Double?
     /// The strap never reported it: the ECG showed it inside a long strap interval, which was split there.
     public var strapMissed = false
+    /// The strap's accelerometer showed movement within a second of it.
+    public var moving = false
 
     /// rr / baseline.
     public var prematurity: Double { rrMs / baselineMs }
@@ -188,13 +190,14 @@ extension DetectorEvent {
             "shape=\(b.shape.rawValue) rr=\(f(b.rrMs)) prev=\(f(b.prevMs)) next=\(f(b.nextMs)) baseline=\(f(b.baselineMs)) run=\(b.runIndex)/\(b.runLength)"
                 + (b.couplingMs.map { " coupling=\(f($0))" } ?? "") + (b.ecgShape.map { " ecg_shape=\($0)" } ?? "")
                 + (b.ecgOffset.map { String(format: " ecg_offset=%.2f", $0) } ?? "")
-                + (b.strapMissed ? " strap_missed=true" : "")
+                + (b.strapMissed ? " strap_missed=true" : "") + (b.moving ? " moving=true" : "")
         }
         switch self {
         case .ectopic(let b):
             return EventRecord(t: b.t, type: "extra_beat", subtype: b.kind.rawValue, detail: beatDetail(b) + " check=\(b.check.rawValue)")
         case .ectopicRuledOut(let b):
-            return EventRecord(t: b.t, type: "extra_beat_ruled_out", subtype: b.kind.rawValue, detail: beatDetail(b) + " check=ecg_refuted")
+            return EventRecord(t: b.t, type: "extra_beat_ruled_out", subtype: b.kind.rawValue,
+                               detail: beatDetail(b) + (b.check == .artifact ? " check=artifact" : " check=ecg_refuted"))
         case .artifact(let t, let rr):
             return EventRecord(t: t, type: "artifact", detail: "rr=\(f(rr))")
         case .pause(let t, let ms, let check):

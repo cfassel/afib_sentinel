@@ -275,6 +275,20 @@ public struct RhythmDetector: Sendable {
 
     private func foundInECG(_ t: Double) -> Bool { ecgFound.contains { abs($0 - t) < 0.002 } }
 
+    /// An extra beat found squeezed between two strap beats counts only if their interval is at least
+    /// this much longer than the ones either side.
+    static let squeezedInDelay = 1.05
+    static let squeezedInDelayMoving = 1.10
+    /// Total acceleration wobbling at least this much around a beat (mg) means the wearer is moving.
+    static let movingWobble = 8.0
+
+    /// The strap's accelerometer shows movement within a second of the beat at strap time `t` (the
+    /// accelerometer runs on the ECG's clock).
+    private func moving(at t: Double) -> Bool {
+        guard let off = ecgOffset, let w = motion.wobble(around: t - off) else { return false }
+        return w >= Self.movingWobble
+    }
+
     private mutating func processBeat(_ s: RRInterval) -> [DetectorEvent] {
         var ev: [DetectorEvent] = []
         if let last = lastBeat {
@@ -932,6 +946,17 @@ public struct RhythmDetector: Sendable {
             var beat = EctopicBeat(
                 t: found.t, kind: .hiddenBeat, shape: .betweenBeats, rrMs: c.ms, prevMs: prevMs,
                 nextMs: n.ms, baselineMs: base, runIndex: 1, runLength: 1)
+            // A real one squeezed in delays the next beat (Dec 10–11, 23:18:33: the interval 12% longer
+            // than its neighbours; Dec 10, 05:04: 18%). One that leaves the rhythm untouched is movement
+            // (Dec 17, 22:41: arm movement on a phone call, within 1.4%). Moving, it takes a clearer delay.
+            beat.moving = moving(at: found.t)
+            if c.ms < (beat.moving ? Self.squeezedInDelayMoving : Self.squeezedInDelay) * (prevMs + n.ms) / 2 {
+                beat.check = .artifact
+                beat.couplingMs = (found.t - (c.t - c.ms / 1000)) * 1000
+                ev.append(.ectopicRuledOut(beat))
+                rejectBuffer = []
+                return (.other, ev)
+            }
             beat.couplingMs = (found.t - (c.t - c.ms / 1000)) * 1000
             beat.ecgOffset = found.offset
             beat.ecgShape = switch found.shape {
@@ -1027,6 +1052,7 @@ public struct RhythmDetector: Sendable {
         case .confirmed: beat.check = .ecgConfirmed
         case .noECG: beat.check = .noECG
         }
+        beat.moving = moving(at: beat.t)
         var ev: [DetectorEvent] = [.ectopic(beat)]
         extraTimes.append(beat.t)
         if beat.kind == .pac { pacTimes.append(beat.t) }

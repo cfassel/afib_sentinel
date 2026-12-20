@@ -97,6 +97,22 @@ public struct MotionTracker: Sendable {
         return .lying
     }
 
+    /// How much the total acceleration wobbles within `seconds` either side of `time` (mg); nil without
+    /// data. Still: 2.6–5.4 at the real extra beats on Dec 10; arm movement on a phone call: 10–19.
+    public func wobble(around time: Double, seconds: Double = 1) -> Double? {
+        let lo = firstIndex(atOrAfter: time - seconds)
+        let hi = firstIndex(atOrAfter: time + seconds)
+        guard hi - lo >= 10 else { return nil }
+        var sm: Double = 0, smm: Double = 0
+        for k in lo..<hi {
+            let m = Double((x[k] * x[k] + y[k] * y[k] + z[k] * z[k]).squareRoot())
+            sm += m
+            smm += m * m
+        }
+        let n = Double(hi - lo)
+        return (max(0, smm / n - (sm / n) * (sm / n))).squareRoot()
+    }
+
     /// Mean gravity over the `seconds` up to `time` if the wearer held still (total acceleration
     /// wobbling under 30 mg; lying still gave 3–8), else nil.
     public func stillGravity(at time: Double, seconds: Double = 3) -> Gravity? {

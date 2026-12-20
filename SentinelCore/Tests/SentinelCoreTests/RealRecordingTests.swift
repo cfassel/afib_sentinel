@@ -150,16 +150,22 @@ struct RealPauseTests {
         // 2:36:42 came straight after a 4 s jump in the beat clock, so even without ECG it's ignored.
         #expect(!rr.pauses.contains { abs($0.t - Recordings.at(10, "02:36:42")) < 2 })
 
-        // Wide extra beats the strap never reported, squeezed between two normal beats: found in the
-        // ECG. Movement swings at 2:36:14, 3:03:19 and 5:03:27 look beat-sized but aren't counted.
+        // Wide extra beats the strap never reported, found in the ECG: at 5:04:10 squeezed between two
+        // normal beats (the next one 18% late, as after a real one), at 3:56:28 inside a long interval.
+        // At 2:40:20 and 4:02:10 the deflection left the rhythm untouched, during movement: artifact.
+        // Movement swings at 2:36:14, 3:03:19 and 5:03:27 look beat-sized but aren't counted either.
         let between = ev.extraBeats.filter { $0.shape == .betweenBeats }
-        for hms in ["02:40:20", "03:56:28", "04:02:10", "05:04:10"] {
+        for hms in ["03:56:28", "05:04:10"] {
             #expect(between.contains { abs($0.t - Recordings.at(10, hms)) < 1.5 }, "beat between strap beats near \(hms)")
+        }
+        let artifacts = ev.ruledOut.filter { $0.check == .artifact }
+        for hms in ["02:40:20", "04:02:10"] {
+            #expect(artifacts.contains { abs($0.t - Recordings.at(10, hms)) < 1.5 }, "artifact near \(hms)")
         }
         for hms in ["02:36:14", "03:03:19", "05:03:27"] {
             #expect(!between.contains { abs($0.t - Recordings.at(10, hms)) < 1.5 }, "movement near \(hms)")
         }
-        #expect(between.count == 4)
+        #expect(between.count == 2)
         #expect(between.allSatisfy { $0.check == .ecgConfirmed && $0.kind == .hiddenBeat })
     }
 

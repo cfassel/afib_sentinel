@@ -159,8 +159,9 @@ for e in all {
                      b.check == .ecgUnreadable ? "ECG unreadable, not counted" : b.check.rawValue))
     case .ectopicRuledOut(let b):
         guard showBeats else { continue }
-        print(String(format: "  %@  %-10@ %-12@ rr %4.0f  prev %4.0f  next %4.0f  RULED OUT: the ECG shows no extra beat",
-                     when(b.t), b.kind.rawValue, b.shape.rawValue, b.rrMs, b.prevMs, b.nextMs))
+        print(String(format: "  %@  %-10@ %-12@ rr %4.0f  prev %4.0f  next %4.0f  RULED OUT: %@",
+                     when(b.t), b.kind.rawValue, b.shape.rawValue, b.rrMs, b.prevMs, b.nextMs,
+                     b.check == .artifact ? "movement, the rhythm didn't change" : "the ECG shows no extra beat"))
     case .alarm(let a):
         print("🔔 \(when(a.t))  ALARM \(a.kind.title): \(a.reason)" + (a.heartRateBpm.map { String(format: ", HR %.0f", $0) } ?? "")
               + (a.activity.map { " [\($0.rawValue)]" } ?? ""))

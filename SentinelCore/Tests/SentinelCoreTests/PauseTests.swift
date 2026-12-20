@@ -351,10 +351,15 @@ struct ExtraBeatECGTests {
 struct BeatsBetweenTests {
     /// Regular rhythm with an extra beat that only the ECG shows, `at` seconds into the interval
     /// after true beat `k`; the strap reports the two normal beats around it as one ordinary interval.
-    static func scenario(at fraction: Double = 0.55, beats k: [Int] = [100]) -> PauseScenario {
+    /// Wide extra beats squeezed between beats `k` and the next, which come `delay` s late, as after a
+    /// real one (Dec 10–11, 23:18:33: 12% late). With no delay the rhythm is untouched, as after movement.
+    static func scenario(at fraction: Double = 0.55, beats k: [Int] = [100], delay: Double = 0.12) -> PauseScenario {
         var s = PauseScenario()
         s.regular(180)
-        for i in k { s.hiddenECGBeats.append(s.trueBeats[i] + fraction * (s.trueBeats[i + 1] - s.trueBeats[i])) }
+        for i in k.sorted() {
+            s.hiddenECGBeats.append(s.trueBeats[i] + fraction * (s.trueBeats[i + 1] - s.trueBeats[i]))
+            for j in (i + 1)..<s.trueBeats.count { s.trueBeats[j] += delay }
+        }
         s.makeStrap()
         return s
     }

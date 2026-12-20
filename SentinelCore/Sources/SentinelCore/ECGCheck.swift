@@ -26,6 +26,9 @@ public enum BeatCheck: String, Sendable, Codable, Hashable {
     case ecgUnreadable = "ecg_unreadable"
     /// No ECG to check against (not streaming, or not yet lined up with the strap).
     case noECG = "no_ecg"
+    /// Movement, not a heartbeat: a deflection that left the rhythm untouched, or one during movement
+    /// that isn't shaped like a QRS. Not counted.
+    case artifact
 }
 
 public enum BeatVerdict: Equatable, Sendable {

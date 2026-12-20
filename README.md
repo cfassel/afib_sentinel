@@ -165,8 +165,16 @@ present.
   extra beat. Without a usable ECG a doubled interval is still taken to hide one (`shape=doubled`).
   A beat squeezed between two normal ones, with no pause after it, barely changes the strap's interval,
   so each ordinary interval is also searched with a stricter test: big, steep, the largest spike near it,
-  with the trace back at its level afterwards (`shape=between_beats`). Tuned on 5 such beats and 3
-  movement swings (Dec 10 and the night of Dec 10–11).
+  with the trace back at its level afterwards (`shape=between_beats`). It counts only if it delayed the
+  next beat, as a real one does: the interval at least 5% longer than the ones either side (10% while the
+  strap's accelerometer shows movement). Real ones were 8–20% late and nearly all 490–530 ms after the
+  beat before; the deflections from moving (Dec 17, 10:41 pm, arm movement on a phone call) left the
+  rhythm within 1.4%. Those are logged as `extra_beat_ruled_out` with `check=artifact` and not counted.
+  Every extra beat is logged with `moving=true` when the accelerometer showed movement within a second.
+- The timing rule can drop a real squeezed-in PVC whose next beat happened to come on time (Dec 17,
+  23:09 looks like one). Those only count towards the dense extra-beat alarm. Early beats the strap
+  reports are never ruled out for movement: this user's are often shaped unlike the normal beats, and
+  the one that started AFib on Dec 18 came just as they moved.
 - Adjusting the strap makes it invent and skip beats. The irregular-run alarm is held while movement swamps
   the ECG, and sounds as soon as the last few irregular seconds are readable. The possible-AFib alarm isn't
   held, so handling the strap for a minute or so could still set it off.
