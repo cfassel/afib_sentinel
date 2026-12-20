@@ -147,6 +147,12 @@ public struct DetectorConfig: Codable, Sendable, Equatable {
     public var conversionCueRiseBpm: Double = 15
     public var conversionCueSpreadRatio: Double = 0.75
     public var conversionCueMinutes: Int = 5
+    /// Vagal monitoring, logged only. A dip: asleep, the rate falls more than this share within 1–3
+    /// beats (Dec 19, 9:23:51 pm: 61 to 40 bpm in one beat, back in 8, every beat with a P wave).
+    public var vagalDipPercent: Double = 25
+    /// A rise: the 60-s RMSSD at least this many times the median of the 30 minutes before, two minutes
+    /// running (deep sleep raises HRV too, so it's judged against the wearer's own recent level).
+    public var vagalRiseRatio: Double = 2.0
 
     // MARK: Low rate
     public var lowRateBpm: Double = 55

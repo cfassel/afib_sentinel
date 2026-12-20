@@ -136,6 +136,7 @@ var noiseSeconds = 0.0
 var pacs = 0, hidden = 0, between = 0, couplets = 0, runs = 0, pauses = 0, missed = 0, artifacts = 0
 var checks: [BeatCheck: Int] = [:]
 var ruledOut = 0, unconfirmed = 0, uncounted = 0
+var vagalMinutes: [VagalMinute] = []
 for e in all {
     switch e {
     case .ectopic(let b):
@@ -211,6 +212,12 @@ for e in all {
         print(String(format: "🏃 %@  rate up %.0f bpm, intervals tighter (%.2f): conversion often follows, keep moving", when(t), rise, ratio))
     case .surgeRebound(let t, let base, let peak, let low):
         print(String(format: "↕️  %@  surge then rebound: %.0f → %.0f → %.0f bpm (logged only)", when(t), base, peak, low))
+    case .vagalMinute(_, let m):
+        vagalMinutes.append(m)
+    case .vagalDip(let t, let from, let to):
+        print(String(format: "⬇️  %@  vagal dip %.0f → %.0f bpm (%.0f%%, logged only)", when(t), from, to, 100 * (1 - to / from)))
+    case .vagalRise(let t, let r, let base):
+        print(String(format: "⤴️  %@  vagal rise: RMSSD %.0f ms, %.1f× its 30-min baseline (logged only)", when(t), r, r / base))
     case .artifact:
         break
     }
@@ -220,6 +227,12 @@ if !ecgTimes.isEmpty {
     print("\nECG check of extra beats: \(checks[.ecgConfirmed] ?? 0) confirmed, \(ruledOut) ruled out (strap glitches or movement), "
           + "\(checks[.ecgUnreadable] ?? 0) unreadable, \(checks[.noECG] ?? 0) without ECG to check. Counted unconfirmed (timing alone): "
           + "\(unconfirmed); logged but not counted: \(uncounted).")
+}
+if !vagalMinutes.isEmpty {
+    let r = vagalMinutes.map(\.rmssdMs).sorted(), hf = vagalMinutes.compactMap(\.hfMs2).sorted()
+    print(String(format: "\nVagal: %d minutes with clean beats, 60-s RMSSD median %.0f ms (10–90%%: %.0f–%.0f)",
+                 r.count, r[r.count / 2], r[r.count / 10], r[r.count * 9 / 10])
+          + (hf.isEmpty ? "" : String(format: ", HF power median %.0f ms²", hf[hf.count / 2])) + ".")
 }
 if let ep = detector.currentEpisode {
     print("💔 AFib still in progress at end of data: \(dur(last.t - ep.start)) since \(when(ep.start))")

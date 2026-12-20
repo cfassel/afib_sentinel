@@ -102,6 +102,8 @@ final class NightSession {
         demoECGTask = nil
         demoRunning = false
         isDemo = false
+        // Vagal measures wait a few minutes in case AFib was building; log the last of them.
+        if let held = detector?.flushHeldLogs() { for e in held { log(e.record) } }
         log(EventRecord(t: Date().timeIntervalSince1970, type: "session_end"))
         if let ep = detector?.currentEpisode {
             log(EventRecord(t: Date().timeIntervalSince1970, type: "afib_ongoing_at_end",

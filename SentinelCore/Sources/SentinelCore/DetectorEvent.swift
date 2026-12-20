@@ -191,6 +191,13 @@ public enum DetectorEvent: Sendable, Hashable {
     case conversionCue(t: Double, riseBpm: Double, spreadRatio: Double)
     /// Outside AFib, a rate surge followed within a minute by a sharp drop. Logged only, for tuning.
     case surgeRebound(t: Double, baselineBpm: Double, peakBpm: Double, lowBpm: Double)
+    /// Each minute's vagal measures (60-s RMSSD, high-frequency power), outside AFib and noise. Logged only.
+    case vagalMinute(t: Double, VagalMinute)
+    /// Asleep, the rate dropped more than 25% within 1–3 beats outside AFib, with no extra beat behind it.
+    /// Logged only.
+    case vagalDip(t: Double, fromBpm: Double, toBpm: Double)
+    /// The 60-s RMSSD well above its own rolling baseline for 2 minutes running. Logged only.
+    case vagalRise(t: Double, rmssdMs: Double, baselineMs: Double)
 
     public var t: Double {
         switch self {
@@ -202,6 +209,7 @@ public enum DetectorEvent: Sendable, Hashable {
         case .afibEnd(let e): e.end ?? e.confirmedAt
         case .lowRate(let t, _, _), .signalLost(let t, _), .signalRestored(let t, _), .rateChange(let t, _): t
         case .posture(let t, _), .positionCleared(let t), .conversionCue(let t, _, _), .surgeRebound(let t, _, _, _): t
+        case .vagalMinute(let t, _), .vagalDip(let t, _, _), .vagalRise(let t, _, _): t
         }
     }
 }
@@ -286,6 +294,15 @@ extension DetectorEvent {
             return EventRecord(t: t, type: "conversion_cue", detail: String(format: "rate_rise_bpm=%.0f spread_ratio=%.2f", rise, ratio))
         case .surgeRebound(let t, let base, let peak, let low):
             return EventRecord(t: t, type: "surge_rebound", detail: String(format: "baseline_bpm=%.0f peak_bpm=%.0f low_bpm=%.0f", base, peak, low))
+        case .vagalMinute(let t, let m):
+            return EventRecord(t: t, type: "hrv", detail: String(format: "rmssd_ms=%.1f mean_bpm=%.1f pairs=%d", m.rmssdMs, m.meanBpm, m.pairs)
+                                + (m.hfMs2.map { String(format: " hf_ms2=%.0f", $0) } ?? "")
+                                + (m.baselineRmssdMs.map { String(format: " baseline_rmssd_ms=%.1f", $0) } ?? ""))
+        case .vagalDip(let t, let from, let to):
+            return EventRecord(t: t, type: "vagal_dip",
+                               detail: String(format: "from_bpm=%.0f to_bpm=%.0f drop_pct=%.0f", from, to, 100 * (1 - to / from)))
+        case .vagalRise(let t, let r, let base):
+            return EventRecord(t: t, type: "vagal_rise", detail: String(format: "rmssd_ms=%.1f baseline_rmssd_ms=%.1f ratio=%.2f", r, base, r / base))
         }
     }
 }

@@ -142,6 +142,21 @@ P wave makes the check surer. R peaks are timed to a fraction of a sample (a par
 heart rate, logged as an `hrv_check` event. Extra beats, the interval after each, noise and AFib are left
 out (AFib's beat-to-beat swings would read as huge HRV); during possible AFib it reports none.
 
+## Vagal monitoring (logged only)
+
+The detector also watches the vagal brake, from clean beats only: extra beats, the interval after each,
+noise and possible AFib are left out, and gaps aren't bridged. Every minute it logs the RMSSD of the last
+60 s and the high-frequency (0.15–0.40 Hz, breathing-linked) power of the last 5 minutes, from a
+Lomb–Scargle periodogram so nothing is resampled (`hrv` events), with the median of the last half hour as
+your own baseline. Asleep, a **vagal dip** is the rate falling more than 25% within 1–3 beats from about
+its usual level, with no extra beat behind it (Dec 19, 9:23:51 pm: 59 to 40 bpm, back within 8 beats,
+every beat with a P wave). A **vagal rise** is the 60-s RMSSD twice its half-hour baseline for two minutes
+running. Nothing is logged inside a possible-AFib episode: the measures wait three minutes, since AFib is
+confirmed up to ~90 s after it starts and dated back. Over Dec 10–20 that came to 34 dips and 22 rises in
+147 clean hours, none in the half hour before 6 of 7 onsets, so they stay in the log (and as triangles on
+the night report, above its HRV chart) until enough onsets have been recorded to tell whether they
+come first.
+
 ## Looking back
 
 History › a recording › **Browse ECG** (or **Scroll back through tonight** on the Record tab while

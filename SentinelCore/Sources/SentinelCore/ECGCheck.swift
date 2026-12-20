@@ -695,6 +695,7 @@ extension RhythmDetector {
             e = end
         }
         if let last = beats.last?.t { out += tick(now: max(last, ecgTimes.last ?? last) + 30) }
+        out += flushHeldLogs()
         return out
     }
 }

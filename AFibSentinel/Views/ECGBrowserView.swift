@@ -638,6 +638,8 @@ struct ECGBrowserView: View {
         case "afib_end": return ("normal", .green)
         case "irregular_run": return ("irregular", .orange)
         case "signal_lost": return ("signal lost", .red)
+        case "vagal_dip": return ("vagal dip", .blue)
+        case "vagal_rise": return ("vagal rise", .blue)
         case "noise": return ("noise", .gray)
         default: return nil
         }

@@ -391,7 +391,7 @@ private struct MonitorView: View {
     private var recentEvents: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Recent events").font(.caption)
-            ForEach(session.recentEvents.filter { $0.type != "artifact" }.prefix(8), id: \.self) { e in
+            ForEach(session.recentEvents.filter { $0.type != "artifact" && $0.type != "hrv" }.prefix(8), id: \.self) { e in
                 HStack(alignment: .top) {
                     Text(Format.clock(e.t)).monospacedDigit()
                     Text(EventStyle.label(e)).foregroundStyle(EventStyle.color(e))
@@ -511,6 +511,13 @@ enum EventStyle {
         case "posture": PostureText.event(e)
         case "conversion_cue": "Rate climbing, rhythm tightening: conversion often follows"
         case "surge_rebound": "Rate surge then a sharp drop (logged for tuning)"
+        case "vagal_dip":
+            String(format: "Vagal dip: %.0f → %.0f bpm (logged only)",
+                   SessionLoader.value("from_bpm", in: e.detail) ?? 0, SessionLoader.value("to_bpm", in: e.detail) ?? 0)
+        case "vagal_rise":
+            String(format: "Vagal rise: HRV %.1f× its last half hour (logged only)", SessionLoader.value("ratio", in: e.detail) ?? 0)
+        case "hrv":
+            String(format: "HRV: RMSSD %.0f ms over the last minute", SessionLoader.value("rmssd_ms", in: e.detail) ?? 0)
         case "hrv_check":
             e.detail.contains("during_afib=true") ? "HRV check: not measured (possible AFib)"
                 : SessionLoader.value("rmssd_ms", in: e.detail).map { String(format: "HRV check: RMSSD %.0f ms", $0) } ?? "HRV check: too few clean beats"
@@ -596,6 +603,7 @@ enum EventStyle {
         case "volume_low": .orange
         case "afib_end", "signal_restored": .green
         case "note": .cyan
+        case "vagal_dip", "vagal_rise": .blue
         default: .secondary
         }
     }

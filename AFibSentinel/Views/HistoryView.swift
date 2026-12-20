@@ -107,6 +107,7 @@ struct SessionDetailView: View {
             Section {
                 if let data {
                     chart(data).frame(height: 220)
+                    if data.events.contains(where: { $0.type == "hrv" }) { hrvChart(data).frame(height: 110) }
                     LabeledContent("Beats", value: "\(data.beats)")
                     beatCount("Early beats (PAC)", total: info.pacs, rate: rate(info.pacs), events: data.events, subtype: "PAC")
                     beatCount("Hidden extra beats (probable PVC)", total: info.hiddenBeats, rate: "", events: data.events, subtype: nil)
@@ -183,9 +184,9 @@ struct SessionDetailView: View {
     private var filtered: [EventRecord] {
         guard let events = data?.events else { return [] }
         let list: [EventRecord] = switch filter {
-        case .important: events.filter { ["alarm", "afib_onset", "afib_end", "afib_12h", "note", "signal_lost", "signal_restored", "irregular_run", "noise", "pause", "session_start", "session_end"].contains($0.type) }
+        case .important: events.filter { ["alarm", "afib_onset", "afib_end", "afib_12h", "note", "signal_lost", "signal_restored", "irregular_run", "noise", "pause", "session_start", "session_end", "vagal_dip", "vagal_rise"].contains($0.type) }
         case .beats: events.filter { $0.type == "extra_beat" || $0.type == "extra_beat_ruled_out" }
-        case .all: events.filter { $0.type != "artifact" }
+        case .all: events.filter { $0.type != "artifact" && $0.type != "hrv" }
         }
         return Array(list.prefix(2000))
     }
@@ -248,6 +249,14 @@ struct SessionDetailView: View {
                     .symbolSize(8)
                     .foregroundStyle(.gray)
             }
+            // Vagal dips (down) and rises (up), logged only.
+            ForEach(d.events.filter { $0.type == "vagal_dip" || $0.type == "vagal_rise" }, id: \.self) { e in
+                PointMark(x: .value("Time", Date(timeIntervalSince1970: e.t)), y: .value("Heart rate", 48))
+                    .symbol {
+                        Image(systemName: e.type == "vagal_dip" ? "arrowtriangle.down.fill" : "arrowtriangle.up.fill")
+                            .font(.system(size: 7)).foregroundStyle(.blue)
+                    }
+            }
             ForEach(alarms, id: \.self) { e in
                 RuleMark(x: .value("Alarm", Date(timeIntervalSince1970: e.t)))
                     .foregroundStyle(.red)
@@ -255,6 +264,40 @@ struct SessionDetailView: View {
             }
         }
         .chartYScale(domain: 35...160)
+        .chartXScale(domain: timeDomain(d))
         .chartYAxisLabel("bpm")
+    }
+
+    private func timeDomain(_ d: SessionData) -> ClosedRange<Date> {
+        let a = d.first ?? info.start.timeIntervalSince1970
+        return Date(timeIntervalSince1970: a)...Date(timeIntervalSince1970: max(a + 60, d.last ?? a + 60))
+    }
+
+    /// Each minute's 60-s RMSSD from clean beats (none during possible AFib or noise), with vagal dips
+    /// and rises marked.
+    private func hrvChart(_ d: SessionData) -> some View {
+        let minutes = d.events.filter { $0.type == "hrv" }
+            .compactMap { e in SessionLoader.value("rmssd_ms", in: e.detail).map { (t: e.t, ms: $0) } }
+        let top = max(60, min(200, (minutes.map(\.ms).max() ?? 60) * 1.1))
+        return Chart {
+            ForEach(d.episodes) { ep in
+                RectangleMark(xStart: .value("Start", Date(timeIntervalSince1970: ep.start)),
+                              xEnd: .value("End", Date(timeIntervalSince1970: ep.end)))
+                    .foregroundStyle(.red.opacity(0.18))
+            }
+            ForEach(minutes, id: \.t) { m in
+                PointMark(x: .value("Time", Date(timeIntervalSince1970: m.t)), y: .value("HRV", min(m.ms, top)))
+                    .symbolSize(6)
+                    .foregroundStyle(.teal)
+            }
+            ForEach(d.events.filter { $0.type == "vagal_dip" || $0.type == "vagal_rise" }, id: \.self) { e in
+                RuleMark(x: .value("Vagal", Date(timeIntervalSince1970: e.t)))
+                    .foregroundStyle(.blue.opacity(0.6))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
+            }
+        }
+        .chartYScale(domain: 0...top)
+        .chartXScale(domain: timeDomain(d))
+        .chartYAxisLabel("HRV ms")
     }
 }

@@ -25,6 +25,9 @@ public struct DetectorSnapshot: Sendable, Equatable {
     public var pWaveMicrovolts: Double?
     /// When this AFib episode's conversion cue came (nil if it hasn't).
     public var conversionCueAt: Double?
+    /// RMSSD of the last 60 s of clean beats (ms): the vagal brake. Nil during possible AFib (or while
+    /// the rhythm is irregular enough that it may be starting), noise, or with too few clean beats.
+    public var rmssd60Ms: Double?
 
     public init() {}
 }
@@ -89,6 +92,24 @@ public struct RhythmDetector: Sendable {
     /// and the times of extra beats: for HRV.
     private var nnLog: [(t: Double, ms: Double, clean: Bool, inAF: Bool)] = []
     private var irregularBeats: [Double] = []
+
+    // Vagal monitoring (logged only)
+    /// Each minute's 60-s RMSSD over the last 30 minutes, for the rolling baseline.
+    private var rmssdMinutes: [(minute: Int, ms: Double)] = []
+    private var lastVagalMinute: Int?
+    /// Beats up to this time have been checked for a dip.
+    private var dipCheckedThrough = -Double.infinity
+    private var lastDipAt = -Double.infinity
+    /// Back near the usual rate since the last dip, and that dip's usual interval.
+    private var dipRecovered = true
+    private var dipRefMs = 0.0
+    private var riseStreak = 0
+    private var lastRiseAt = -Double.infinity
+    /// Vagal events wait until any AFib around them has been confirmed (it's dated back to its first
+    /// irregular beat, up to ~90 s earlier), so none is logged from inside an episode.
+    private var heldVagal: [DetectorEvent] = []
+    private var recentEpisodeSpans: [ClosedRange<Double>] = []
+    static let vagalHoldSeconds = 180.0
     /// A rate surge waiting for its rebound (logged only).
     private var surge: (t: Double, baseMs: Double, peakBpm: Double)?
     private var lastSurgeLogged = -Double.infinity
@@ -254,7 +275,8 @@ public struct RhythmDetector: Sendable {
             held = nil
             ev += reconcile(h, waitIfNotYet: false)
         }
-        return ev + reconcile(s, waitIfNotYet: true)
+        ev += reconcile(s, waitIfNotYet: true)
+        return ev + vagalChecks()
     }
 
     private mutating func reconcile(_ s: RRInterval, waitIfNotYet: Bool) -> [DetectorEvent] {
@@ -633,6 +655,9 @@ public struct RhythmDetector: Sendable {
         snap.extraBeatsLast5Min = extras.filter { $0.t >= now - 300 }.count
         snap.extraBeatsLast60Min = extras.filter { $0.t >= now - 3600 }.count
         snap.unconfirmedLast60Min = extras.filter { $0.t >= now - 3600 && $0.confidence == .unconfirmed }.count
+        if episode == nil, irregularSince == nil, !noisy, let last = lastBeat, now - last < 10 {
+            snap.rmssd60Ms = rmssd60(endingAt: last - 3)?.ms
+        }
         snap.episode = episode
         let w = window.active.map(\.ms)
         if w.count >= 2 {
@@ -881,8 +906,25 @@ public struct RhythmDetector: Sendable {
         return []
     }
 
+    /// The interval ending at `t` is an extra beat's, or starts at one (the interval after it).
     private func isIrregularBeat(at t: Double, ms: Double) -> Bool {
-        irregularBeats.contains { abs($0 - t) < 0.005 || abs($0 - (t - ms / 1000)) < 0.005 }
+        nearIrregular(t) || nearIrregular(t - ms / 1000)
+    }
+
+    /// `irregularBeats` is kept in time order, so a lookup is a binary search.
+    private func nearIrregular(_ t: Double) -> Bool {
+        var lo = 0, hi = irregularBeats.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if irregularBeats[mid] < t - 0.005 { lo = mid + 1 } else { hi = mid }
+        }
+        return lo < irregularBeats.count && irregularBeats[lo] < t + 0.005
+    }
+
+    private mutating func insertIrregular(_ t: Double) {
+        var i = irregularBeats.count
+        while i > 0, irregularBeats[i - 1] > t { i -= 1 }
+        irregularBeats.insert(t, at: i)
     }
 
     // MARK: - HRV
@@ -896,15 +938,146 @@ public struct RhythmDetector: Sendable {
                            duringAFib: span.contains { $0.inAF })
         guard clean.count >= 2 else { return r }
         r.meanBpm = 60_000 / Stats.mean(clean)
-        r.rmssdMs = Stats.rmssd(clean)
         r.sdnnMs = Stats.standardDeviation(clean)
-        r.pnn50 = Stats.pnn50(clean)
+        // Successive differences only between intervals that follow each other: a left-out beat leaves a gap.
+        let d = Stats.adjacentDifferences(span.filter { $0.clean && !isIrregularBeat(at: $0.t, ms: $0.ms) }.map { ($0.t, $0.ms) })
+        r.rmssdMs = Stats.rmssd(differences: d)
+        if !d.isEmpty { r.pnn50 = Double(d.filter { abs($0) > 50 }.count) / Double(d.count) }
         return r
+    }
+
+    // MARK: - Vagal monitoring (logged only)
+
+    /// Clean intervals from `a` to `b`, or nil if any of it was in possible AFib.
+    private func cleanNN(from a: Double, to b: Double) -> [(t: Double, ms: Double)]? {
+        let span = nnLog.filter { $0.t > a && $0.t <= b }
+        if span.contains(where: { $0.inAF }) { return nil }
+        return span.filter { $0.clean && !isIrregularBeat(at: $0.t, ms: $0.ms) }.map { ($0.t, $0.ms) }
+    }
+
+    /// RMSSD over the 60 s ending at `e`, from at least 30 successive differences between clean beats.
+    private func rmssd60(endingAt e: Double) -> (ms: Double, pairs: Int, meanBpm: Double)? {
+        guard let beats = cleanNN(from: e - 60, to: e) else { return nil }
+        let d = Stats.adjacentDifferences(beats)
+        guard d.count >= 30, let r = Stats.rmssd(differences: d) else { return nil }
+        return (r, d.count, 60_000 / Stats.mean(beats.map(\.ms)))
+    }
+
+    /// High-frequency power over the 5 minutes ending at `e`, from at least 2 minutes and 90 clean beats.
+    private func hfPower(endingAt e: Double) -> Double? {
+        guard let beats = cleanNN(from: e - 300, to: e), beats.count >= 90,
+              let first = beats.first, let last = beats.last, last.t - first.t >= 120 else { return nil }
+        return Stats.bandPower(times: beats.map(\.t), values: beats.map(\.ms))
+    }
+
+    /// After each beat: the minute's measures once a minute is over (from beats a few seconds old, since
+    /// an extra beat is only known a beat or two later), dips, and whatever has waited long enough.
+    private mutating func vagalChecks() -> [DetectorEvent] {
+        guard let now = lastBeat else { return [] }
+        let minute = Int(((now - 3) / 60).rounded(.down))
+        if let last = lastVagalMinute, minute > last {
+            logVagalMinute(minute)
+        }
+        lastVagalMinute = minute
+        checkVagalDips()
+        return releaseVagal(now: now)
+    }
+
+    private mutating func logVagalMinute(_ minute: Int) {
+        let end = Double(minute) * 60
+        guard let r = rmssd60(endingAt: end) else {
+            riseStreak = 0
+            return
+        }
+        let before = rmssdMinutes.filter { $0.minute >= minute - 30 && $0.minute < minute }.map(\.ms)
+        let baseline = before.count >= 10 ? Stats.median(before) : nil
+        rmssdMinutes.append((minute, r.ms))
+        rmssdMinutes.removeAll { $0.minute < minute - 30 }
+        heldVagal.append(.vagalMinute(t: end, VagalMinute(rmssdMs: r.ms, hfMs2: hfPower(endingAt: end), meanBpm: r.meanBpm,
+                                                          baselineRmssdMs: baseline, pairs: r.pairs)))
+        if let b = baseline, r.ms >= config.vagalRiseRatio * b {
+            riseStreak += 1
+            if riseStreak >= 2, end - lastRiseAt >= 900 {
+                lastRiseAt = end
+                heldVagal.append(.vagalRise(t: end, rmssdMs: r.ms, baselineMs: b))
+            }
+        } else {
+            riseStreak = 0
+        }
+    }
+
+    /// Asleep, outside AFib: an interval at least 1/(1 − 25%) of the usual (the median of up to 12 clean
+    /// intervals in the 30 s before, at least 80% of the 5-minute median, the rhythm not irregular) reached within 3
+    /// beats of the usual rate, straight on from clean beats
+    /// with no extra beat among them (a pause after an extra beat is no dip). One per drop: the next needs
+    /// the rate back within 10% and 30 s.
+    private mutating func checkVagalDips() {
+        guard nnLog.count >= 16 else { return }
+        // Only beats not checked yet (newest last), up to two beats ago so their neighbours are classified.
+        var first = nnLog.count - 2
+        while first > 3, nnLog[first - 1].t > dipCheckedThrough { first -= 1 }
+        guard first <= nnLog.count - 3 else { return }
+        for k in first...(nnLog.count - 3) {
+            dipCheckedThrough = nnLog[k].t
+            let c = nnLog[k]
+            guard asleep, c.clean else { continue }
+            if !dipRecovered {
+                if c.ms <= 1.1 * dipRefMs { dipRecovered = true }
+                continue
+            }
+            // Cheap first: a dip needs this interval at least 1.21 times one of the three before (1/0.75
+            // of the usual against 1.1 of it), so most beats stop here.
+            guard c.ms >= 1.2 * min(nnLog[k - 1].ms, nnLog[k - 2].ms, nnLog[k - 3].ms) else { continue }
+            let usual = nnLog[(k - min(k, 40))..<(k - 2)].filter { $0.t >= c.t - 30 && $0.clean }
+                .filter { !isIrregularBeat(at: $0.t, ms: $0.ms) }
+            guard usual.count >= 8 else { continue }
+            let ref = Stats.median(usual.suffix(12).map(\.ms))
+            guard c.ms >= ref / (1 - config.vagalDipPercent / 100), c.t - lastDipAt >= 30,
+                  !isIrregularBeat(at: c.t, ms: c.ms) else { continue }
+            let run = Array(nnLog[(k - 3)...k])
+            guard Stats.adjacentDifferences(run.map { ($0.t, $0.ms) }).count == 3,
+                  run.dropLast().allSatisfy({ $0.clean && !isIrregularBeat(at: $0.t, ms: $0.ms) }),
+                  run.dropLast().contains(where: { $0.ms <= 1.1 * ref }) else { continue }
+            // From about the usual rate of the last 5 minutes, in a regular rhythm: the end of a fast run is
+            // no vagal dip (Dec 19, 00:20: 152 to 106 bpm as AFib began, a minute before it was confirmed).
+            guard irregularSince == nil else { continue }
+            let recentUsual = nnLog[..<k].filter { $0.t >= c.t - 300 && $0.t < c.t - 30 && $0.clean }
+                .filter { !isIrregularBeat(at: $0.t, ms: $0.ms) }
+            if recentUsual.count >= 60, ref < 0.8 * Stats.median(recentUsual.map(\.ms)) { continue }
+            lastDipAt = c.t
+            dipRecovered = false
+            dipRefMs = ref
+            heldVagal.append(.vagalDip(t: c.t, fromBpm: 60_000 / ref, toBpm: 60_000 / c.ms))
+        }
+    }
+
+    /// Hands on vagal events that have waited long enough with no AFib building, and drops any inside an
+    /// episode (a minute's measures, if any of their 60 s was).
+    private mutating func releaseVagal(now: Double, all: Bool = false) -> [DetectorEvent] {
+        guard let oldest = heldVagal.first, all || now - oldest.t >= Self.vagalHoldSeconds else { return [] }
+        var spans = recentEpisodeSpans
+        if let ep = episode { spans.append(ep.start...Double.greatestFiniteMagnitude) }
+        let settled = all || irregularSince == nil
+        var out: [DetectorEvent] = [], keep: [DetectorEvent] = []
+        for e in heldVagal {
+            let covers: ClosedRange<Double> = if case .vagalMinute(let t, _) = e { (t - 60)...t } else { e.t...e.t }
+            if spans.contains(where: { $0.overlaps(covers) }) { continue }
+            if settled, all || now - e.t >= Self.vagalHoldSeconds { out.append(e) } else { keep.append(e) }
+        }
+        heldVagal = keep
+        return out
+    }
+
+    /// Vagal measures still waiting at the end of a recording.
+    public mutating func flushHeldLogs() -> [DetectorEvent] {
+        releaseVagal(now: lastBeat ?? 0, all: true)
     }
 
     private mutating func finishEpisode(at end: Double, pWaveShare: Double? = nil) -> AFibEpisode {
         var e = episode!
         e.end = end
+        recentEpisodeSpans.append(e.start...max(e.start, end))
+        recentEpisodeSpans.removeAll { $0.upperBound < end - 3600 }
         e.pWaveShareAtEnd = pWaveShare
         let endMinute = Int(end / 60)
         let bins = episodeMinutes.filter { $0.key < endMinute && $0.value.beats >= 10 }
@@ -1205,9 +1378,9 @@ public struct RhythmDetector: Sendable {
         var beat = found
         var verdict = verdict
         // Out of HRV, whatever the ECG says about it: the beat and (for a doubled interval) its end.
-        irregularBeats.append(found.t)
-        if found.shape == .doubled { irregularBeats.append(found.t + found.rrMs / 2000) }
-        irregularBeats.removeAll { $0 < now - 1200 }
+        insertIrregular(found.t)
+        if found.shape == .doubled { insertIrregular(found.t + found.rrMs / 2000) }
+        if let first = irregularBeats.first, first < now - 1500 { irregularBeats.removeAll { $0 < now - 1200 } }
         if foundInECG(beat.t) {
             guard !ecgCounted.contains(beat.t) else { return [] }
             ecgCounted.append(beat.t)
