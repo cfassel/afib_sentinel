@@ -17,6 +17,10 @@ public struct DetectorSnapshot: Sendable, Equatable {
     public var noisy = false
     /// What the strap's accelerometer shows, held 5 still seconds.
     public var posture: PostureReading?
+    /// Share of the last minute's beats with a P wave, of those the ECG could judge (nil when too few).
+    public var pWaveShare: Double?
+    /// Height of the P-wave template in µV (nil until there is one).
+    public var pWaveMicrovolts: Double?
 
     public init() {}
 }
@@ -106,6 +110,8 @@ public struct RhythmDetector: Sendable {
     private var pendingPauses: [(t: Double, ms: Double)] = []
     /// A long strap interval waiting for the ECG over it to arrive.
     private var held: RRInterval?
+    /// Each beat's P wave, and the template it's checked against.
+    private var pWaves = PWaveTracker()
     /// Beats only the ECG showed (strap clock), from splitting long strap intervals, and those of them
     /// already counted as extra beats.
     private var ecgFound: [Double] = []
@@ -309,6 +315,7 @@ public struct RhythmDetector: Sendable {
             return ev
         }
 
+        checkPWave(s)
         recent.append(s)
         window.append(s)
         let quality = updateNoise(at: s.t)
@@ -439,6 +446,53 @@ public struct RhythmDetector: Sendable {
         return (at + off, normals.count >= 4 ? ecg.shape(at: at, comparedWith: normals) : .unknown, off)
     }
 
+    // MARK: - P waves
+
+    /// Checks beat `s` for a P wave and, in steady rhythm outside AFib, adds it to the template.
+    private mutating func checkPWave(_ s: RRInterval) {
+        guard let off = ecgOffset, !noisy else { return pWaves.record(t: s.t, .unknown) }
+        // At fast rates the previous beat's T wave (QT about 0.4 √RR) reaches 300 ms before this R peak.
+        let rr = s.ms / 1000
+        guard rr >= 0.3 + max(0.3, 0.4 * rr.squareRoot()), let found = ecg.preBeatSegments(near: s.t - off) else {
+            return pWaves.record(t: s.t, .unknown)
+        }
+        let p = pWaves.check(found.segments)
+        pWaves.record(t: s.t, p, segments: found.segments)
+        guard episode == nil, !foundInECG(s.t), let base = baseline.median,
+              let previous = recent.active.last?.ms,
+              abs(s.ms - base) < 0.15 * base, abs(s.ms - previous) < 0.15 * base else { return }
+        pWaves.steadyBeat(found.segments, p: p, amplitude: found.amplitude)
+    }
+
+    /// Share of beats with a P wave from `a` to `b`, of those the ECG could judge, by the template or
+    /// by matching each other (whichever finds more); nil under 10 of them.
+    private func pWaveShare(from a: Double, to b: Double) -> Double? {
+        let s = pWaves.summary(from: a, to: b)
+        let judged = s.present + s.absent
+        let byTemplate = judged >= 10 ? Double(s.present) / Double(judged) : nil
+        let consistent = pWaves.consistentShare(from: a, to: b)?.share
+        switch (byTemplate, consistent) {
+        case let (t?, c?): return max(t, c)
+        case let (t?, nil): return t
+        case let (nil, c?): return c
+        default: return nil
+        }
+    }
+
+    /// An episode ends only in sinus rhythm: if the ECG could judge at least half the beats of the
+    /// regular stretch, enough of them must have a P wave. Otherwise the rhythm alone decides.
+    private func pWavesAllowEnd(from a: Double, to b: Double) -> Bool {
+        let s = pWaves.summary(from: a, to: b)
+        let judged = s.present + s.absent
+        guard judged >= 10, 2 * judged >= judged + s.unknown, let share = pWaveShare(from: a, to: b) else { return true }
+        return share >= config.conversionPWaveFraction
+    }
+
+    /// P waves from `a` to `b`: how many beats had one, didn't, or couldn't be judged.
+    public func pWaveSummary(from a: Double, to b: Double) -> (present: Int, absent: Int, unknown: Int) {
+        pWaves.summary(from: a, to: b)
+    }
+
     /// The beat at strap time `t` against the recent normal beats, in the ECG.
     private func ecgShape(at t: Double) -> ECGWindow.Shape {
         guard let off = ecgOffset else { return .unknown }
@@ -498,6 +552,8 @@ public struct RhythmDetector: Sendable {
         snap.signalLost = signalLost
         snap.noisy = noisy
         snap.posture = posture.current
+        snap.pWaveShare = pWaveShare(from: now - 60, to: now)
+        snap.pWaveMicrovolts = pWaves.templateMicrovolts
         return snap
     }
 
@@ -540,9 +596,8 @@ public struct RhythmDetector: Sendable {
             }
             if let ce = candidateEnd, s.t - ce >= config.conversionHoldSeconds,
                Double(endIrregular) / Double(max(1, endRegular + endIrregular)) <= config.conversionMaxIrregularFraction,
-               windowCOSEn().map({ $0 <= config.afibCOSEnMin }) ?? true {
-                // The P-wave check (Hardening Plan change 5) will be required here too.
-                ev.append(.afibEnd(finishEpisode(at: ce)))
+               windowCOSEn().map({ $0 <= config.afibCOSEnMin }) ?? true,
+               pWavesAllowEnd(from: ce, to: s.t) {                ev.append(.afibEnd(finishEpisode(at: ce, pWaveShare: pWaveShare(from: ce, to: s.t))))
                 return ev
             }
             if !longNoticeSent, s.t - e.start >= config.longEpisodeNoticeSeconds {
@@ -656,9 +711,10 @@ public struct RhythmDetector: Sendable {
         episodeMinutes[minute, default: MinuteBin()].beats += 1
     }
 
-    private mutating func finishEpisode(at end: Double) -> AFibEpisode {
+    private mutating func finishEpisode(at end: Double, pWaveShare: Double? = nil) -> AFibEpisode {
         var e = episode!
         e.end = end
+        e.pWaveShareAtEnd = pWaveShare
         let endMinute = Int(end / 60)
         let bins = episodeMinutes.filter { $0.key < endMinute && $0.value.beats >= 10 }
         let totalMs = bins.values.reduce(0) { $0 + $1.sumMs }

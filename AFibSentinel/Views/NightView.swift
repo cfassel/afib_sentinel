@@ -212,6 +212,7 @@ private struct MonitorView: View {
                 warnings
                 heartRate
                 LiveECGView()
+                if !session.isDemo { PWaveRow() }
                 counts
                 PositionRow()
                 Tachogram(beats: session.recentBeats)
@@ -526,6 +527,39 @@ enum PostureText {
         let flat = e.detail.contains("flat=true") ? ", flat" : ""
         let incline = SessionLoader.value("incline", in: e.detail).map { String(format: " (raised %.0f°)", $0) } ?? ""
         return p + flat + incline
+    }
+}
+
+/// How many recent beats showed a P wave, and its size: a bigger P wave makes the check surer, so
+/// this is where to see which strap position and electrode wetting work best.
+private struct PWaveRow: View {
+    @Environment(NightSession.self) private var session
+    @Environment(PolarH10Client.self) private var ble
+    @State private var showTip = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Image(systemName: "waveform.path")
+                Text(text)
+                Spacer()
+                Button { showTip.toggle() } label: { Image(systemName: "info.circle") }
+                    .buttonStyle(.plain)
+            }
+            if showTip {
+                Text("Sentinel checks each beat for a P wave: sinus rhythm has one, AFib doesn't, and an AFib episode only ends once they're back. A bigger P wave makes the check surer. Wetting the electrodes, or moving the strap a little higher or lower, can change its size: keep the position where it reads highest.")
+                    .font(.caption)
+            }
+        }
+        .font(.footnote)
+    }
+
+    private var text: String {
+        guard ble.ecgStreaming else { return "P waves: need the ECG (Settings › Recording)" }
+        let s = session.snapshot
+        guard let uv = s.pWaveMicrovolts else { return "P waves: learning your normal beats" }
+        guard let share = s.pWaveShare else { return String(format: "P wave %.0f µV · can't judge now (fast or noisy)", uv) }
+        return String(format: "P waves in %.0f%% of beats · %.0f µV", share * 100, uv)
     }
 }
 

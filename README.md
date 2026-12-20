@@ -85,6 +85,17 @@ dated back to the first irregular beat. It ends after 60 s of regular beats with
 −1.3, and noise or a data gap restarts that count. Strap noise means impossible intervals (under 300 ms),
 not just fast ones: fast AFib has plenty of 300–350 ms beats.
 
+With ECG streaming, each beat is also checked for a P wave: the 120–300 ms before the R peak is compared
+with a template, the average of the last 20 beats in steady rhythm outside AFib (correlation 0.6 or more
+at the best of ±15 ms, and at least half the size). Sinus stretches scored 96–100%, AFib 13–15% of the
+beats it could judge. An episode ends only once 70% of the regular beats show one, by the template or by
+matching each other (after hours of AFib the template is old, and you may lie differently). If the P wave
+changes shape for good (a new position), steady beats that share one become the template. Above about
+95 bpm the previous T wave covers the P wave, so those beats aren't judged, and if most of a stretch
+can't be judged the rhythm alone decides. The night screen shows how many beats had one and how big it
+is: wetting the electrodes or moving the strap a little higher or lower can make it bigger, and a bigger
+P wave makes the check surer. R peaks are timed to a fraction of a sample (a parabola through the peak).
+
 ## Looking back
 
 History › a recording › **Browse ECG** (or **Scroll back through tonight** on the Record tab while
@@ -165,7 +176,8 @@ present.
 - Walking vs lying or still comes from fixed thresholds on the strap's accelerometer (torso within 35° of
   upright, 50 mg of wobble), checked against every alarm on the Dec 10–20 recordings but tuned on Dec 18
   and Dec 20. Buzzes and extended alarms are logged at most once a minute per alarm kind.
-- Possible AFib is called from the R-R intervals alone. Checking each beat for a P wave isn't built yet.
+- The P-wave check was tuned on six nights (Dec 13–20). This strap shows P waves about 50–80 µV high; if
+  yours shows none, the check stays off and the rhythm alone decides.
 - The position alarm's thresholds were checked on the Dec 18–19 night with a calibration pieced together
   from other nights; it hasn't run with a real bedtime calibration yet. Bending over logs as face down
   (which never counts as flat).

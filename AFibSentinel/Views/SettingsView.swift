@@ -138,10 +138,12 @@ private struct AdvancedSettings: View {
                 Decimal(title: "Entropy (COSEn) above", value: $store.detector.afibCOSEnMin, range: -2.0...(-0.5), step: 0.1)
                 Stepper("Sustained \(Int(store.detector.afibSustainSeconds)) s", value: $store.detector.afibSustainSeconds, in: 10...180, step: 5)
                 Stepper("Back to normal after \(Int(store.detector.conversionHoldSeconds)) s regular", value: $store.detector.conversionHoldSeconds, in: 30...300, step: 10)
+                Decimal(title: "…with P waves in", value: $store.detector.conversionPWaveFraction, range: 0.5...0.95, step: 0.05,
+                        suffix: "of beats", percent: true)
             } header: {
                 Text("Possible AFib (30 s window)")
             } footer: {
-                Text("All relative to the heart rate, so fast AFib counts too. Dec 6: sinus had CV 0.02–0.04; AFib had CV 0.21–0.29. On Dec 6–19 AFib's entropy was above −1.3 in almost every 30 s window, sinus −1.7 to −2.5. Back to normal needs the time below with regular beats, no noise, and entropy below the line.")
+                Text("All relative to the heart rate, so fast AFib counts too. Dec 6: sinus had CV 0.02–0.04; AFib had CV 0.21–0.29. On Dec 6–19 AFib's entropy was above −1.3 in almost every 30 s window, sinus −1.7 to −2.5. Back to normal needs the time below with regular beats, no noise, entropy below the line, and P waves in that share of the beats the ECG can judge (sinus 96–100%, AFib 13–15%). Above about 95 bpm the T wave hides the P wave, and the rhythm alone decides.")
             }
             Section("Extra beats") {
                 Decimal(title: "Hidden beat from", value: $store.detector.hiddenBeatMinRatio, range: 1.5...2.0, step: 0.05, suffix: "× baseline")

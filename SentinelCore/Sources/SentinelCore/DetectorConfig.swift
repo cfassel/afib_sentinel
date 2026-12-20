@@ -119,6 +119,9 @@ public struct DetectorConfig: Codable, Sendable, Equatable {
     public var onsetRegularStreak = 8
 
     // MARK: Conversion
+    /// When the ECG can judge at least half the beats of that regular stretch, at least this share
+    /// must show a P wave (sinus 96–100% on Dec 13–20, AFib 13–15%).
+    public var conversionPWaveFraction: Double = 0.7
     /// Rhythm must hold regular this long to end an episode (noise restarts it).
     public var conversionHoldSeconds: Double = 60
     /// Allowed share of irregular changes during that hold (isolated extra beats).

@@ -18,6 +18,11 @@ struct PauseScenario {
     var noise: [ClosedRange<Double>] = []
     /// Movement that shifts the baseline by `uv` over 0.3 s starting at `t` (it stays shifted).
     var swings: [(t: Double, uv: Double)] = []
+    /// Beats in these times have no P wave; in `fibrillating` the baseline wavers as in AFib.
+    var noP: [ClosedRange<Double>] = []
+    /// Beats in these times have their P wave upside down (as after a change of position or electrode).
+    var invertedP: [ClosedRange<Double>] = []
+    var fibrillating: [ClosedRange<Double>] = []
     private var seed: UInt64 = 42
 
     private mutating func jitter() -> Double {
@@ -76,12 +81,17 @@ struct PauseScenario {
                 if oddBeats.contains(j) {
                     v -= 0.7 * SyntheticECG.qrst(at: t - trueBeats[j])
                 } else {
-                    v += SyntheticECG.qrst(at: t - trueBeats[j]) + SyntheticECG.pWave(at: t - trueBeats[j])
+                    v += SyntheticECG.qrst(at: t - trueBeats[j])
+                    if !noP.contains(where: { $0.contains(trueBeats[j]) }) {
+                        let sign: Double = invertedP.contains(where: { $0.contains(trueBeats[j]) }) ? -1 : 1
+                        v += sign * SyntheticECG.pWave(at: t - trueBeats[j])
+                    }
                 }
             }
             while h < hiddenECGBeats.count, hiddenECGBeats[h] < t - 1 { h += 1 }
             for j in h..<min(hiddenECGBeats.count, h + 2) { v -= 0.7 * SyntheticECG.qrst(at: t - hiddenECGBeats[j]) }
             v += SyntheticECG.wander(at: t)
+            if fibrillating.contains(where: { $0.contains(t) }) { v += SyntheticECG.fibrillation(at: t) }
             for sw in swings where t > sw.t {
                 let x = min(1, (t - sw.t) / 0.3)
                 v += sw.uv * (1 - cos(.pi * x)) / 2

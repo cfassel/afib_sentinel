@@ -471,11 +471,16 @@ public struct ECGWindow: Sendable {
             return vals.isEmpty ? nil : Stats.median(vals)
         }
 
-        /// Where the biggest deflection within `tolerance` of `x` is.
+        /// Where the biggest deflection within `tolerance` of `x` is, to a fraction of a sample.
         func peak(near x: Double, tolerance: Double) -> Double {
-            var best = (t: x, v: -1.0)
-            for k in t.indices where abs(t[k] - x) <= tolerance && v[k] > best.v { best = (t[k], v[k]) }
-            return best.t
+            guard let k = peakIndex(near: x, tolerance: tolerance) else { return x }
+            return ECGWindow.refine(k, t: t, v: v)
+        }
+
+        func peakIndex(near x: Double, tolerance: Double) -> Int? {
+            var best: Int?
+            for k in t.indices where abs(t[k] - x) <= tolerance && v[k] > (best.map { v[$0] } ?? -1) { best = k }
+            return best
         }
 
         func deflection(at x: Double, tolerance: Double) -> Double {
@@ -532,6 +537,38 @@ public struct ECGWindow: Sendable {
         return Context(t: Array(times[i..<j]), v: v, h: h, raw: raw, amp: amp, artifact: artifact)
     }
 
+    /// A peak's time to a fraction of a sample: the top of the parabola through it and its two
+    /// neighbours (at 130 Hz the samples are 7.7 ms apart).
+    static func refine(_ k: Int, t: [Double], v: [Double]) -> Double {
+        guard k > 0, k + 1 < v.count else { return t[k] }
+        let (a, b, c) = (v[k - 1], v[k], v[k + 1])
+        let denom = a - 2 * b + c
+        guard denom < 0 else { return t[k] }
+        let shift = max(-0.5, min(0.5, 0.5 * (a - c) / denom))
+        return t[k] + shift * (shift >= 0 ? t[k + 1] - t[k] : t[k] - t[k - 1])
+    }
+
+    // MARK: - P waves
+
+    /// The stretch 120–300 ms before the R peak near `r` (ECG clock), smoothed over 3 samples and with
+    /// its mean taken out, at shifts of −2 to +2 samples (±15 ms); and the R amplitude (µV) it's scaled
+    /// by. Nil when the ECG doesn't cover it cleanly.
+    func preBeatSegments(near r: Double) -> (segments: [[Double]], amplitude: Double)? {
+        guard let c = context(from: r - 0.5, to: r + 0.2), !c.artifact,
+              let k = c.peakIndex(near: r, tolerance: Self.beatTolerance),
+              c.v[k] >= Self.beatLevel,
+              c.noiseFloor(from: r - 0.5, to: r - 0.05, excluding: [c.t[k]]) <= Self.maxNoiseFloor else { return nil }
+        let first = 39, last = 16, lag = 2   // 300 and 120 ms at 130 Hz
+        guard k - first - lag - 1 >= 0, k - last + lag + 1 < c.h.count else { return nil }
+        func smooth(_ i: Int) -> Double { (c.h[i - 1] + c.h[i] + c.h[i + 1]) / 3 }
+        let segments: [[Double]] = (-lag...lag).map { shift in
+            let s = ((k - first + shift)...(k - last + shift)).map(smooth)
+            let m = s.reduce(0, +) / Double(s.count)
+            return s.map { $0 - m }
+        }
+        return (segments, c.amp)
+    }
+
     // MARK: - R-peaks and artifact
 
     struct Analysis {
@@ -562,7 +599,7 @@ public struct ECGWindow: Sendable {
             // Skip anything within 0.3 s of artifact.
             while ai < artifact.count, artifact[ai] < times[k] - 0.3 { ai += 1 }
             if ai < artifact.count, artifact[ai] <= times[k] + 0.3 { continue }
-            peaks.append(times[k])
+            peaks.append(Self.refine(k, t: times, v: hp))
             lastPeak = times[k]
         }
         return Analysis(peaks: peaks, artifact: artifact, largestSampleGap: gap)

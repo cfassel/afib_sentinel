@@ -115,6 +115,8 @@ public struct AFibEpisode: Codable, Sendable, Hashable {
     public var rateRiseBeforeEndBpm: Double?
     /// The recording began during this episode, so its true start is earlier.
     public var inProgressAtRecordingStart: Bool
+    /// Share of beats with a P wave in the regular stretch that ended it (when the ECG could judge them).
+    public var pWaveShareAtEnd: Double?
 
     public func duration(now: Double) -> Double { (end ?? now) - start }
 }
@@ -216,6 +218,7 @@ extension DetectorEvent {
             if let m = e.meanBpm { d += String(format: " mean_bpm=%.0f", m) }
             if let m = e.maxBpm { d += String(format: " max_bpm=%.0f", m) }
             if let r = e.rateRiseBeforeEndBpm { d += String(format: " rate_rise_bpm=%.0f", r) }
+            if let p = e.pWaveShareAtEnd { d += String(format: " p_waves=%.0f%%", p * 100) }
             return EventRecord(t: e.end ?? e.confirmedAt, type: "afib_end", heartRateBpm: e.meanBpm, detail: d)
         case .lowRate(let t, let since, let bpm):
             return EventRecord(t: t, type: "low_rate", heartRateBpm: bpm, detail: String(format: "since=%.3f", since))
