@@ -245,7 +245,7 @@ final class AlarmController {
         default: "Get up and walk"
         }
         let body = switch trigger.kind {
-        case .signalLost: "No heartbeat data for 3 minutes. Check the strap."
+        case .signalLost: "\(trigger.reason). Check the strap."
         case .position: trigger.reason
         default: "\(trigger.kind.title): \(trigger.reason)"
         }
@@ -320,7 +320,7 @@ final class AlarmController {
     /// sound are left alone, and no system alarm is raised.
     private func buzz(_ trigger: AlarmTrigger) {
         let title = trigger.kind == .signalLost ? "Strap signal lost" : trigger.kind.title
-        let body = trigger.kind == .signalLost ? "No heartbeat data for 3 minutes. Check the strap." : trigger.reason
+        let body = trigger.kind == .signalLost ? "\(trigger.reason). Check the strap." : trigger.reason
         // An escalation while already buzzing taps again at once and restarts the 2 minutes.
         alarmStartedAt = Date()
         isSounding = true
@@ -471,18 +471,18 @@ final class AlarmController {
             // Awake: a notice that vibrates, never a ringing system alarm.
             if let id = deadMansID { cancelSystemAlarm(id) }
             deadMansID = nil
-            notify(id: "deadmans", title: "Sentinel stopped receiving data",
+            notify(id: "deadmans", title: "AFib Sentinel stopped receiving data",
                    body: "No heartbeat data for several minutes. Open the app and check the strap.",
                    level: .timeSensitive, sound: Self.buzzSound, after: fireIn)
         } else if useAlarmKit, systemAlarmsAvailable {
             UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["deadmans"])
             let old = deadMansID
-            scheduleSystemAlarm(in: fireIn, title: "Sentinel: no heartbeat data") { [weak self] id in
+            scheduleSystemAlarm(in: fireIn, title: "AFib Sentinel: no heartbeat data") { [weak self] id in
                 self?.deadMansID = id
                 if let old { self?.cancelSystemAlarm(old) }
             }
         } else {
-            notify(id: "deadmans", title: "Sentinel stopped receiving data",
+            notify(id: "deadmans", title: "AFib Sentinel stopped receiving data",
                    body: "No heartbeat data for several minutes. Open the app and check the strap.",
                    level: .timeSensitive, sound: UNNotificationSound(named: UNNotificationSoundName("signal_lost.wav")),
                    after: fireIn)

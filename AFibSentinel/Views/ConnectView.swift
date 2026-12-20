@@ -64,7 +64,7 @@ struct ConnectView: View {
         switch ble.bluetoothState {
         case .poweredOn: "Tap Scan."
         case .poweredOff: "Bluetooth is off. Turn it on in Control Center."
-        case .unauthorized: "Bluetooth permission is off. Turn it on in Settings › Sentinel."
+        case .unauthorized: "Bluetooth permission is off. Turn it on in Settings › AFib Sentinel."
         case .unsupported: "This device has no Bluetooth (the simulator doesn't)."
         default: "Waiting for Bluetooth…"
         }

@@ -46,11 +46,12 @@ struct SyntheticDetectorTests {
     func threePACsAlarm() throws {
         var g = SyntheticRR()
         g.sinus(bpm: 58, seconds: 300)
-        g.pac(bpm: 58)
+        // At 60% of the interval before: not "very early", so each counts once.
+        g.pac(bpm: 58, coupling: 0.6)
         g.sinus(bpm: 58, seconds: 25)
-        g.pac(bpm: 58)
+        g.pac(bpm: 58, coupling: 0.6)
         g.sinus(bpm: 58, seconds: 25)
-        g.pac(bpm: 58)
+        g.pac(bpm: 58, coupling: 0.6)
         g.sinus(bpm: 58, seconds: 120)
         let ev = run(g.samples)
         #expect(ev.pacs.count == 3)
@@ -91,7 +92,7 @@ struct SyntheticDetectorTests {
     func noCooldown() {
         var g = SyntheticRR()
         g.sinus(bpm: 60, seconds: 300)
-        func cluster() { for _ in 0..<3 { g.pac(bpm: 60); g.sinus(bpm: 60, seconds: 30) } }
+        func cluster() { for _ in 0..<3 { g.pac(bpm: 60, coupling: 0.6); g.sinus(bpm: 60, seconds: 30) } }
         cluster()                      // alarm at the third
         g.sinus(bpm: 60, seconds: 120)
         cluster()                      // 2 minutes later: each one alarms again (4, 5, 6 in 10 min)
@@ -244,9 +245,10 @@ struct SyntheticDetectorTests {
         #expect(ev.contains { if case .noise = $0 { true } else { false } })
     }
 
-    @Test("No data for 3 minutes raises the no-signal alarm, once")
+    @Test("Awake, no data for 3 minutes raises the no-signal alarm, once")
     func signalLoss() {
         var d = RhythmDetector(timeZone: pacific)
+        d.asleep = false
         var g = SyntheticRR()
         g.sinus(bpm: 60, seconds: 60)
         for s in g.samples { _ = d.process(s) }

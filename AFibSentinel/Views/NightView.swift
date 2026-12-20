@@ -51,7 +51,7 @@ private struct PreflightView: View {
                     CheckRow(ok: alarms.notificationsAllowed, title: "Notifications allowed",
                              detail: "Needed for the lock-screen alert.")
                     CheckRow(ok: true, title: "Vibrate only",
-                             detail: "Three taps, repeated every \(Int(AlarmController.buzzEvery)) s for \(Int(AlarmController.buzzFor / 60)) min or until you tap Got it. You can switch to Asleep while recording.")
+                             detail: "Three taps, repeated every \(Int(AlarmController.buzzEvery))\u{00A0}s for \(Int(AlarmController.buzzFor / 60))\u{00A0}min or until you tap Got it. You can switch to Asleep while recording.")
                     if !alarms.notificationsAllowed {
                         Button("Allow alerts") { Task { await alarms.requestPermissions() } }
                     }
@@ -101,7 +101,7 @@ private struct PreflightView: View {
         switch session.walk.access {
         case .ready: "Heart alarms have no button: take your phone and walk. Leave the phone where you can grab it, not tied down by a short cable."
         case .notAsked: "Allow Motion & Fitness when asked, or alarms stop with a tap instead."
-        case .denied: "Motion & Fitness is off for Sentinel (iOS Settings › Privacy & Security › Motion & Fitness), so alarms stop with a tap."
+        case .denied: "Motion & Fitness is off for AFib Sentinel (iOS Settings › Privacy & Security › Motion & Fitness), so alarms stop with a tap."
         case .unsupported: "This phone can't count steps, so alarms stop with a tap."
         }
     }
@@ -112,11 +112,11 @@ private struct PreflightView: View {
                      detail: "Needed for the fallback alarm and the back-in-rhythm notice.")
             if #available(iOS 26.0, *) {
                 CheckRow(ok: alarms.systemAlarmsAvailable, title: "System alarms allowed",
-                         detail: "Backup alarm if you sleep through Sentinel's own, or if it stops getting data (\(alarms.alarmKitState)).")
+                         detail: "Backup alarm if you sleep through AFib Sentinel's own, or if it stops getting data (\(alarms.alarmKitState)).")
             }
             if settings.app.overrideVolume, settings.app.bedtimeVolume {
                 CheckRow(ok: true, title: "Volume goes to 100% when you start",
-                         detail: "With the phone locked iOS won't let the alarm turn it up, so Sentinel does it now and puts yours back when you stop. Alarms still start soft and reach full volume in \(Int(settings.app.alarmRampSeconds)) s, even with Silent or Sleep Focus on.")
+                         detail: "With the phone locked iOS won't let the alarm turn it up, so AFib Sentinel does it now and puts yours back when you stop. Alarms still start soft and reach full volume in \(Int(settings.app.alarmRampSeconds))\u{00A0}s, even with Silent or Sleep Focus on.")
             } else if settings.app.overrideVolume {
                 CheckRow(ok: alarms.volume >= AlarmController.lowVolume, title: "Media volume up",
                          detail: "With the phone locked the alarm can't turn the volume up, so it plays at your volume (now \(Int((alarms.volume * 100).rounded()))%).")
@@ -213,8 +213,9 @@ private struct MonitorView: View {
                 heartRate
                 LiveECGView()
                 if !session.isDemo { PWaveRow() }
+                if !session.isDemo { HRVCheckRow() }
                 counts
-                PositionRow()
+                if !session.isDemo { PositionRow() }
                 Tachogram(beats: session.recentBeats)
                     .frame(height: 150)
                 if session.sessionInfo != nil, !session.isDemo {
@@ -281,7 +282,7 @@ private struct MonitorView: View {
         switch ble.link {
         case .connected:
             if let last = session.lastBeatAt, now.timeIntervalSince(last) > 15 {
-                return "Connected, no data for \(Int(now.timeIntervalSince(last))) s. Is another app using the strap?"
+                return "Connected, no data for \(Int(now.timeIntervalSince(last)))\u{00A0}s. Is another app using the strap?"
             }
             if session.sensorContact == false { return "Poor skin contact" }
             return ble.ecgStreaming ? "Recording R-R + ECG" : "Recording R-R"
@@ -301,7 +302,14 @@ private struct MonitorView: View {
             let dur = ctx.date.timeIntervalSince1970 - ep.start
             VStack(alignment: .leading, spacing: 4) {
                 Text("Possible AFib for \(Format.duration(dur))").font(.title3.bold()).foregroundStyle(.red)
-                Text("Since \(Format.clock(ep.start))" + (ep.inProgressAtRecordingStart ? " (or earlier)" : ""))
+                // From its first irregular beat; confirmed after it had lasted a while.
+                Text("Since \(Format.clock(ep.start))" + (ep.inProgressAtRecordingStart ? " (or earlier)" : "")
+                     + " · confirmed \(Format.clock(ep.confirmedAt))")
+                if let cue = session.snapshot.conversionCueAt {
+                    Label("Since \(Format.clock(cue)) your rate is climbing and the rhythm tightening: conversion often follows. Keep moving.",
+                          systemImage: "figure.walk")
+                        .foregroundStyle(.green)
+                }
                 if dur >= 12 * 3600 {
                     Text("Reaches 24 hours at \(Date(timeIntervalSince1970: ep.start + 24 * 3600).formatted(date: .abbreviated, time: .shortened))")
                         .foregroundStyle(.orange)
@@ -449,6 +457,11 @@ enum EventStyle {
                 : "Alarm held (\(e.detail.replacingOccurrences(of: "ecgUnreadable", with: "ECG unreadable, probably movement")))"
         case "alarm_extended": "Alarm kept going (\(e.detail))"
         case "posture": PostureText.event(e)
+        case "conversion_cue": "Rate climbing, rhythm tightening: conversion often follows"
+        case "surge_rebound": "Rate surge then a sharp drop (logged for tuning)"
+        case "hrv_check":
+            e.detail.contains("during_afib=true") ? "HRV check: not measured (possible AFib)"
+                : SessionLoader.value("rmssd_ms", in: e.detail).map { String(format: "HRV check: RMSSD %.0f ms", $0) } ?? "HRV check: too few clean beats"
         case "position_ok": "Off the right side and not flat"
         case "posture_calibration": "Positions calibrated"
         case "alarm_dismissed":
@@ -507,7 +520,7 @@ enum EventStyle {
 // MARK: - Posture
 
 enum PostureText {
-    static func name(_ p: Posture) -> String {
+    nonisolated static func name(_ p: Posture) -> String {
         switch p {
         case .upright: "Up"
         case .back: "On your back"
@@ -518,13 +531,13 @@ enum PostureText {
         }
     }
 
-    static func describe(_ r: PostureReading) -> String {
+    nonisolated static func describe(_ r: PostureReading) -> String {
         guard r.posture != .upright else { return "Up" }
         return name(r.posture) + (r.flat == true ? ", flat" : "") + String(format: ", raised %.0f°", r.incline)
     }
 
     /// "On your right side, flat (raised 12°)" from a posture event.
-    static func event(_ e: EventRecord) -> String {
+    nonisolated static func event(_ e: EventRecord) -> String {
         let p = Posture(rawValue: e.subtype).map(name) ?? e.subtype
         let flat = e.detail.contains("flat=true") ? ", flat" : ""
         let incline = SessionLoader.value("incline", in: e.detail).map { String(format: " (raised %.0f°)", $0) } ?? ""
@@ -549,7 +562,7 @@ private struct PWaveRow: View {
                     .buttonStyle(.plain)
             }
             if showTip {
-                Text("Sentinel checks each beat for a P wave: sinus rhythm has one, AFib doesn't, and an AFib episode only ends once they're back. A bigger P wave makes the check surer. Wetting the electrodes, or moving the strap a little higher or lower, can change its size: keep the position where it reads highest.")
+                Text("AFib Sentinel checks each beat for a P wave: sinus rhythm has one, AFib doesn't, and an AFib episode only ends once they're back. A bigger P wave makes the check surer. Wetting the electrodes, or moving the strap a little higher or lower, can change its size: keep the position where it reads highest.")
                     .font(.caption)
             }
         }
@@ -562,6 +575,85 @@ private struct PWaveRow: View {
         guard let uv = s.pWaveMicrovolts else { return "P waves: learning your normal beats" }
         guard let share = s.pWaveShare else { return String(format: "P wave %.0f µV · can't judge now (fast or noisy)", uv) }
         return String(format: "P waves in %.0f%% of beats · %.0f µV", share * 100, uv)
+    }
+}
+
+/// Two minutes still for a clean HRV reading.
+private struct HRVCheckRow: View {
+    @Environment(NightSession.self) private var session
+    @State private var showing = false
+
+    var body: some View {
+        HStack {
+            Image(systemName: "heart.text.square")
+            Text(summary)
+            Spacer()
+            Button("HRV check") { session.startHRVCheck(); showing = true }
+                .buttonStyle(.bordered)
+        }
+        .font(.footnote)
+        .sheet(isPresented: $showing, onDismiss: { session.endHRVCheck() }) { HRVCheckSheet() }
+    }
+
+    private var summary: String {
+        guard let r = session.hrvCheck?.reading, let v = r.rmssdMs, !r.duringAFib else { return "HRV: 2 minutes, sitting or lying still" }
+        return String(format: "HRV %.0f ms (RMSSD)", v)
+    }
+}
+
+private struct HRVCheckSheet: View {
+    @Environment(NightSession.self) private var session
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 20) {
+                if let check = session.hrvCheck {
+                    if let r = check.reading { result(r) } else { measuring(since: check.start) }
+                }
+                Spacer()
+            }
+            .padding()
+            .navigationTitle("HRV check")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
+        }
+    }
+
+    private func measuring(since start: Date) -> some View {
+        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            let left = max(0, NightSession.hrvCheckSeconds - ctx.date.timeIntervalSince(start))
+            VStack(spacing: 16) {
+                Text("Sit or lie still and breathe normally").font(.title3.bold()).multilineTextAlignment(.center)
+                Text(String(format: "%d:%02d", Int(left) / 60, Int(left) % 60)).font(.system(size: 56, weight: .bold).monospacedDigit())
+                ProgressView(value: 1 - left / NightSession.hrvCheckSeconds).padding(.horizontal, 40)
+                Text("Extra beats, the beat after each, noise and AFib are left out.")
+                    .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            }
+        }
+    }
+
+    @ViewBuilder private func result(_ r: HRVReading) -> some View {
+        if r.duringAFib {
+            Text("Possible AFib during the check: HRV isn't meaningful then (AFib's swings would read as huge HRV).")
+                .multilineTextAlignment(.center)
+        } else if let rmssd = r.rmssdMs, r.beats >= 60 {
+            VStack(spacing: 10) {
+                Text(String(format: "%.0f ms", rmssd)).font(.system(size: 56, weight: .bold))
+                Text("RMSSD").foregroundStyle(.secondary)
+                Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 6) {
+                    GridRow { Text("SDNN"); Text(r.sdnnMs.map { String(format: "%.0f ms", $0) } ?? "–") }
+                    GridRow { Text("pNN50"); Text(r.pnn50.map { String(format: "%.0f%%", $0 * 100) } ?? "–") }
+                    GridRow { Text("Heart rate"); Text(r.meanBpm.map { String(format: "%.0f bpm", $0) } ?? "–") }
+                    GridRow { Text("Beats used"); Text("\(r.beats) (\(r.excluded) left out)") }
+                }
+                Text("Logged with tonight's recording.").font(.caption).foregroundStyle(.secondary)
+            }
+        } else {
+            Text("Too few clean beats (\(r.beats), \(r.excluded) left out for extra beats or noise). Try again sitting still.")
+                .multilineTextAlignment(.center)
+        }
+        Button("Again") { session.startHRVCheck() }.buttonStyle(.bordered)
     }
 }
 
@@ -660,7 +752,7 @@ private struct CalibrationSheet: View {
                 Text(String(format: "Propped (%.0f°) and flat (%.0f°) look too alike, so there's no lying-flat alarm.", c.propped.incline, c.flat.incline))
                     .foregroundStyle(.orange)
             }
-            Text("Asleep, the alarm sounds after \(Int(session.settings.detector.rightSideSeconds)) s on your right side or \(Int(session.settings.detector.flatSeconds / 60)) min flat, and stops once you roll over. Lie back the way you sleep.")
+            Text("Asleep, the alarm sounds after \(Int(session.settings.detector.rightSideSeconds))\u{00A0}s on your right side or \(Int(session.settings.detector.flatSeconds / 60))\u{00A0}min flat, and stops once you roll over. Lie back the way you sleep.")
                 .foregroundStyle(.secondary)
             Button("Done") { dismiss() }.buttonStyle(.borderedProminent)
         }

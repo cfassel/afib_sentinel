@@ -114,7 +114,7 @@ struct NotesView: View {
     }
 
     private func offsetLabel(_ minutes: Int) -> String {
-        minutes < 60 ? "\(minutes) min ago" : "\(minutes / 60) h ago"
+        minutes < 60 ? "\(minutes)\u{00A0}min ago" : "\(minutes / 60)\u{00A0}h ago"
     }
 
     /// The chip stays highlighted only while the picked time still matches it (to the minute).

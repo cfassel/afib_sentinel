@@ -197,7 +197,7 @@ extension PolarH10Client: CBCentralManagerDelegate {
             if link == .off { setLink(.idle) }
             if stayConnected || peripheral != nil { connectPaired() }
         case .unauthorized:
-            statusMessage = "Bluetooth permission is off. Turn it on in Settings › Sentinel."
+            statusMessage = "Bluetooth permission is off. Turn it on in Settings › AFib Sentinel."
             setLink(.off)
         case .poweredOff:
             statusMessage = "Bluetooth is off."

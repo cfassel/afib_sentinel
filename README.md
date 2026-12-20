@@ -37,12 +37,25 @@ on the phone: the app sends nothing anywhere unless you share a file.
 - Pair the strap on the Record tab. Close Polar Beat / inner tape first: the H10 talks to one app at a time.
 - Try **Try a demo night** on the Record tab: it plays 8 synthetic minutes in about 25 seconds through the
   real detector and alarm, so you hear what the alarm sounds like.
-- Keep the phone on the charger and Sentinel in the foreground or locked (don't swipe it away).
+- Keep the phone on the charger and AFib Sentinel in the foreground or locked (don't swipe it away).
 - Alarms take the media volume to maximum and ramp from soft to full (Settings › Alarm sound). Test it once:
   volume down, Silent and Sleep Focus on, start the demo, lock the phone. In History, the demo's events
   should include `Alarm volume (before=…% now=100%)`.
 - The backup system alarm plays at the ringer volume, which no app can change. Turn it up in Settings ›
   Sounds & Haptics, and turn off **Change with Buttons** so it stays up.
+
+## What sounds an alarm
+
+- **Extra beats:** 3 early beats (PACs) within 10 minutes (Settings › Sensitivity). One sooner than 55% of
+  the interval before counts 1.5: before onsets, 48% of early beats came that early, against 22% otherwise.
+  Every extra beat is logged with its coupling (`coupling_pct`).
+- **Burst:** 4 early beats within 60 s, or an irregular run of 6 changes over 5 s or more.
+- **Dense extra beats:** 8 extra beats of any kind (PVCs included) within 5 minutes.
+- **Possible AFib** (below), **position** (below), and a **lost signal**: asleep, no data for 60 s once
+  beats have come (3 minutes before the first beat and when awake). A system alarm set ahead and pushed
+  back while data keeps coming also wakes you if the app itself stops.
+
+The alarm screen says which rule fired and lists the beats behind it on a chart of the last minute.
 
 ## Getting up for an alarm
 
@@ -67,7 +80,7 @@ comes still sounds the alarm. With no accelerometer data, every trigger sounds.
 Rolling onto the right side or lying flat can come before an onset, so asleep, lying on your right side for
 15 s or flat for 1 minute sounds an alarm that stops by itself once you roll over (Settings › Position
 alarm). It needs a calibration: start the night, then **Calibrate** on the Record tab and follow four steps
-of about 6 s each (propped up as you sleep, flat on your back, left side, right side). That tells Sentinel
+of about 6 s each (propped up as you sleep, flat on your back, left side, right side). That tells AFib Sentinel
 which way round the strap sits, which side is which, and your propped angle: lower than halfway between
 your flat and propped angles counts as flat. It's kept for later nights; if the strap later sits the other
 way up, the alarm stays off until you calibrate again. A position counts once it has held 5 still
@@ -83,7 +96,15 @@ pattern (bigeminy, trigeminy), and their entropy (COSEn, Lake and Moorman 2011) 
 relative to the heart rate, so AFib at 150 bpm counts as much as at 80. Held for 30 s it's an episode,
 dated back to the first irregular beat. It ends after 60 s of regular beats with the entropy back below
 −1.3, and noise or a data gap restarts that count. Strap noise means impossible intervals (under 300 ms),
-not just fast ones: fast AFib has plenty of 300–350 ms beats.
+not just fast ones: fast AFib has plenty of 300–350 ms beats. The banner gives the first irregular beat
+and when it was confirmed.
+
+In AFib, when the rate climbs at least 15 bpm above 15–40 minutes earlier and the spread of intervals (in
+ms) falls to 75% of it or less, for 5 minutes, the banner (and a quiet notice) says conversion often
+follows: keep moving. It came 4–40 minutes before 3 of 7 conversions on Dec 6–20, and about 8 times in
+57 hours of AFib without one, so it's encouragement, not a forecast. Outside AFib, a rate surge (25% over
+the last 2 minutes) followed within a minute by a sharp drop is logged as `surge_rebound`, only for
+tuning; so far it's rare.
 
 With ECG streaming, each beat is also checked for a P wave: the 120–300 ms before the R peak is compared
 with a template, the average of the last 20 beats in steady rhythm outside AFib (correlation 0.6 or more
@@ -95,6 +116,12 @@ changes shape for good (a new position), steady beats that share one become the 
 can't be judged the rhythm alone decides. The night screen shows how many beats had one and how big it
 is: wetting the electrodes or moving the strap a little higher or lower can make it bigger, and a bigger
 P wave makes the check surer. R peaks are timed to a fraction of a sample (a parabola through the peak).
+
+## HRV check
+
+**HRV check** on the Record tab takes 2 minutes sitting or lying still and shows RMSSD, SDNN, pNN50 and
+heart rate, logged as an `hrv_check` event. Extra beats, the interval after each, noise and AFib are left
+out (AFib's beat-to-beat swings would read as huge HRV); during possible AFib it reports none.
 
 ## Looking back
 

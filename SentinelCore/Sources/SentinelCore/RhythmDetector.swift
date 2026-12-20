@@ -21,6 +21,8 @@ public struct DetectorSnapshot: Sendable, Equatable {
     public var pWaveShare: Double?
     /// Height of the P-wave template in µV (nil until there is one).
     public var pWaveMicrovolts: Double?
+    /// When this AFib episode's conversion cue came (nil if it hasn't).
+    public var conversionCueAt: Double?
 
     public init() {}
 }
@@ -77,8 +79,22 @@ public struct RhythmDetector: Sendable {
     private var runAlarmed = false
 
     // Counting and alarms
-    private var pacTimes: [Double] = []
-    private var extraTimes: [Double] = []
+    /// The last hour's early beats (with their weight towards the alarm) and extra beats of any kind.
+    private var pacs: [(t: Double, weight: Double, coupling: Double)] = []
+    private var extras: [(t: Double, kind: EctopicKind, coupling: Double)] = []
+    /// The last 15 minutes of valid intervals, whether each came in clean rhythm (not noisy, not in AFib),
+    /// and the times of extra beats: for HRV.
+    private var nnLog: [(t: Double, ms: Double, clean: Bool, inAF: Bool)] = []
+    private var irregularBeats: [Double] = []
+    /// A rate surge waiting for its rebound (logged only).
+    private var surge: (t: Double, baseMs: Double, peakBpm: Double)?
+    private var lastSurgeLogged = -Double.infinity
+    /// The conversion cue: minutes in a row it held, whether it was given, minutes in a row it didn't hold.
+    private var cueStreak = 0
+    private var cueGiven = false
+    private var cueOffStreak = 0
+    private var lastCueMinute: Int?
+    private var cueAt: Double?
     /// The heart alarm now sounding: when it started and how urgent it is.
     private var sounding: (since: Double, severity: Int)?
     /// Posture and walking, from the strap's accelerometer.
@@ -129,7 +145,7 @@ public struct RhythmDetector: Sendable {
     private var armedAt: Double?
     private var signalLost = false
 
-    private struct MinuteBin: Sendable { var sumMs = 0.0; var beats = 0 }
+    private struct MinuteBin: Sendable { var sumMs = 0.0; var sumSq = 0.0; var beats = 0 }
 
     public init(config: DetectorConfig = DetectorConfig(), timeZone: TimeZone = .current) {
         self.config = config
@@ -295,8 +311,9 @@ public struct RhythmDetector: Sendable {
             guard s.t > last else { return [] }
             ev += resolvePauses(now: s.t)
             let gap = s.t - last
-            if gap >= config.signalLossSeconds, !signalLost {
-                ev += raiseSignalLost(at: last + config.signalLossSeconds, lastBeat: last)
+            let lossAfter = signalLossSeconds
+            if gap >= lossAfter, !signalLost {
+                ev += raiseSignalLost(at: last + lossAfter, lastBeat: last)
             }
             if signalLost {
                 ev.append(.signalRestored(t: s.t, gapSeconds: gap))
@@ -330,6 +347,9 @@ public struct RhythmDetector: Sendable {
         }
 
         checkPWave(s)
+        nnLog.append((s.t, s.ms, !noisy && episode == nil, episode != nil))
+        if let first = nnLog.first, s.t - first.t > 1200 { nnLog.removeAll { $0.t < s.t - 900 } }
+        if episode == nil, !noisy { ev += trackSurge(s) }
         recent.append(s)
         window.append(s)
         let quality = updateNoise(at: s.t)
@@ -385,7 +405,7 @@ public struct RhythmDetector: Sendable {
             ev += reconcile(h, waitIfNotYet: false)
         }
         ev += resolvePauses(now: now)
-        guard !signalLost, let last = lastBeat ?? armedAt, now - last >= config.signalLossSeconds else { return ev }
+        guard !signalLost, let last = lastBeat ?? armedAt, now - last >= signalLossSeconds else { return ev }
         ev += raiseSignalLost(at: now, lastBeat: last)
         return ev
     }
@@ -458,6 +478,11 @@ public struct RhythmDetector: Sendable {
         guard found.verdict == .confirmed, let at = found.at else { return nil }
         let normals = alignBeats.filter { $0.t < c.t - c.ms / 1000 - 0.2 }.suffix(8).map { $0.t - off }
         return (at + off, normals.count >= 4 ? ecg.shape(at: at, comparedWith: normals) : .unknown, off)
+    }
+
+    /// No data this long raises the lost-signal alarm: shorter asleep once beats have come.
+    private var signalLossSeconds: Double {
+        asleep && firstBeat != nil ? config.signalLossSecondsAsleep : config.signalLossSeconds
     }
 
     // MARK: - P waves
@@ -553,10 +578,10 @@ public struct RhythmDetector: Sendable {
         let beats = recent.active.filter { $0.t >= now - 10 }
         if !beats.isEmpty { snap.heartRateBpm = 60_000 / Stats.mean(beats.map(\.ms)) }
         snap.baselineMs = baseline.median
-        snap.pacsLast5Min = pacTimes.filter { $0 >= now - 300 }.count
-        snap.pacsLast60Min = pacTimes.filter { $0 >= now - 3600 }.count
-        snap.extraBeatsLast5Min = extraTimes.filter { $0 >= now - 300 }.count
-        snap.extraBeatsLast60Min = extraTimes.filter { $0 >= now - 3600 }.count
+        snap.pacsLast5Min = pacs.filter { $0.t >= now - 300 }.count
+        snap.pacsLast60Min = pacs.filter { $0.t >= now - 3600 }.count
+        snap.extraBeatsLast5Min = extras.filter { $0.t >= now - 300 }.count
+        snap.extraBeatsLast60Min = extras.filter { $0.t >= now - 3600 }.count
         snap.episode = episode
         let w = window.active.map(\.ms)
         if w.count >= 2 {
@@ -568,6 +593,7 @@ public struct RhythmDetector: Sendable {
         snap.posture = posture.current
         snap.pWaveShare = pWaveShare(from: now - 60, to: now)
         snap.pWaveMicrovolts = pWaves.templateMicrovolts
+        snap.conversionCueAt = episode == nil ? nil : cueAt
         return snap
     }
 
@@ -594,6 +620,7 @@ public struct RhythmDetector: Sendable {
 
         if var e = episode {
             addToEpisode(s)
+            ev += checkConversionCue(at: s.t)
             if irregular {
                 if m.irregularFraction > config.conversionResetIrregularFraction {
                     candidateEnd = nil
@@ -611,7 +638,8 @@ public struct RhythmDetector: Sendable {
             if let ce = candidateEnd, s.t - ce >= config.conversionHoldSeconds,
                Double(endIrregular) / Double(max(1, endRegular + endIrregular)) <= config.conversionMaxIrregularFraction,
                windowCOSEn().map({ $0 <= config.afibCOSEnMin }) ?? true,
-               pWavesAllowEnd(from: ce, to: s.t) {                ev.append(.afibEnd(finishEpisode(at: ce, pWaveShare: pWaveShare(from: ce, to: s.t))))
+               pWavesAllowEnd(from: ce, to: s.t) {
+                ev.append(.afibEnd(finishEpisode(at: ce, pWaveShare: pWaveShare(from: ce, to: s.t))))
                 return ev
             }
             if !longNoticeSent, s.t - e.start >= config.longEpisodeNoticeSeconds {
@@ -705,8 +733,13 @@ public struct RhythmDetector: Sendable {
         longNoticeSent = false
         candidateEnd = nil
         // Extra beats inside the episode were AF, not ectopy.
-        pacTimes.removeAll { $0 >= start }
-        extraTimes.removeAll { $0 >= start }
+        pacs.removeAll { $0.t >= start }
+        extras.removeAll { $0.t >= start }
+        cueStreak = 0
+        cueGiven = false
+        cueOffStreak = 0
+        lastCueMinute = nil
+        cueAt = nil
         resetClassifier()
         resetIrregularRun()
         lowRateSince = nil
@@ -714,7 +747,11 @@ public struct RhythmDetector: Sendable {
         var ev: [DetectorEvent] = [.afibOnset(e)]
         if !inProgress {
             let dur = Int(t - start)
-            ev += raise(.afibOnset, at: t, reason: "Irregular rhythm for \(dur) s (onset \(clock(start)))")
+            let m = windowMetrics()
+            let rule = String(format: "Irregular for %.0f s: CV %.2f, RMSSD %.0f%% of the interval, %.0f%% of changes irregular, entropy %.1f",
+                              config.afibSustainSeconds, m.cv, 100 * m.rmssd / max(1, m.meanMs), 100 * m.irregularFraction,
+                              windowCOSEn() ?? 0)
+            ev += raise(.afibOnset, at: t, reason: "Irregular rhythm for \(dur) s (onset \(clock(start)))", rule: rule)
         }
         return ev
     }
@@ -722,7 +759,96 @@ public struct RhythmDetector: Sendable {
     private mutating func addToEpisode(_ s: RRInterval) {
         let minute = Int(s.t / 60)
         episodeMinutes[minute, default: MinuteBin()].sumMs += s.ms
+        episodeMinutes[minute, default: MinuteBin()].sumSq += s.ms * s.ms
         episodeMinutes[minute, default: MinuteBin()].beats += 1
+    }
+
+    /// Once a minute in AFib: is the rate climbing (the last 5 minutes against 15–40 minutes earlier)
+    /// while the intervals tighten (their spread in ms)? Held `conversionCueMinutes`, that's the cue,
+    /// given once until it has lapsed for 10 minutes. Before conversions the rate rose 24–53 bpm and the
+    /// spread fell to 0.6–0.75 of before (Dec 7, 13, 15), with CV unchanged.
+    private mutating func checkConversionCue(at t: Double) -> [DetectorEvent] {
+        let minute = Int(t / 60)
+        guard minute != lastCueMinute else { return [] }
+        lastCueMinute = minute
+        func pooled(_ range: ClosedRange<Int>) -> (bpm: Double, sd: Double, minutes: Int)? {
+            let bins = range.compactMap { episodeMinutes[$0] }.filter { $0.beats >= 20 }
+            let n = Double(bins.reduce(0) { $0 + $1.beats })
+            guard n > 0 else { return nil }
+            let sum = bins.reduce(0) { $0 + $1.sumMs }, sq = bins.reduce(0) { $0 + $1.sumSq }
+            let mean = sum / n
+            return (60_000 / mean, (max(0, sq / n - mean * mean)).squareRoot(), bins.count)
+        }
+        guard let last = pooled((minute - 5)...(minute - 1)), last.minutes >= 4,
+              let before = pooled((minute - 40)...(minute - 15)), before.minutes >= 10, before.sd > 0 else {
+            cueStreak = 0
+            return []
+        }
+        let rise = last.bpm - before.bpm, ratio = last.sd / before.sd
+        guard rise >= config.conversionCueRiseBpm, ratio <= config.conversionCueSpreadRatio else {
+            cueStreak = 0
+            cueOffStreak += 1
+            if cueOffStreak >= 10 { cueGiven = false }
+            return []
+        }
+        cueOffStreak = 0
+        cueStreak += 1
+        guard cueStreak >= config.conversionCueMinutes, !cueGiven else { return [] }
+        cueGiven = true
+        cueAt = t
+        return [.conversionCue(t: t, riseBpm: rise, spreadRatio: ratio)]
+    }
+
+    // MARK: - Surge then rebound (logged only)
+
+    /// Outside AFib: the last 10 beats' rate 25% above the median of the 2 minutes before, then within a
+    /// minute the last 5 clean beats' rate under 90% of that median, or one interval 1.5 times it that
+    /// isn't next to an extra beat (a pause after an extra beat is no rebound).
+    private mutating func trackSurge(_ s: RRInterval) -> [DetectorEvent] {
+        if let sg = surge {
+            guard s.t - sg.t <= 60 else {
+                surge = nil
+                return []
+            }
+            let clean = nnLog.suffix(12).filter { !isIrregularBeat(at: $0.t, ms: $0.ms) }.suffix(5).map(\.ms)
+            let low = clean.count == 5 ? 60_000 / Stats.mean(clean) : nil
+            let nearExtra = irregularBeats.contains { abs($0 - s.t) < 2.5 }
+            let baseBpm = 60_000 / sg.baseMs
+            if (low.map { $0 <= 0.9 * baseBpm } ?? false) || (s.ms >= 1.5 * sg.baseMs && !nearExtra) {
+                surge = nil
+                lastSurgeLogged = s.t
+                return [.surgeRebound(t: s.t, baselineBpm: baseBpm, peakBpm: sg.peakBpm, lowBpm: min(low ?? 999, 60_000 / s.ms))]
+            }
+            return []
+        }
+        guard s.t - lastSurgeLogged > 120, nnLog.count >= 80 else { return [] }
+        let base = nnLog.filter { $0.t >= s.t - 130 && $0.t < s.t - 10 && $0.clean }.map(\.ms)
+        guard base.count >= 60 else { return [] }
+        let baseMs = Stats.median(base)
+        let peakBpm = 60_000 / Stats.mean(nnLog.suffix(10).map(\.ms))
+        if peakBpm >= 1.25 * 60_000 / baseMs { surge = (s.t, baseMs, peakBpm) }
+        return []
+    }
+
+    private func isIrregularBeat(at t: Double, ms: Double) -> Bool {
+        irregularBeats.contains { abs($0 - t) < 0.005 || abs($0 - (t - ms / 1000)) < 0.005 }
+    }
+
+    // MARK: - HRV
+
+    /// HRV from `a` to `b` from clean intervals only: extra beats, the interval after each, noise and
+    /// AFib are left out (AFib's beat-to-beat swings would read as huge HRV).
+    public func hrv(from a: Double, to b: Double) -> HRVReading {
+        let span = nnLog.filter { $0.t >= a && $0.t <= b }
+        let clean = span.filter { $0.clean && !isIrregularBeat(at: $0.t, ms: $0.ms) }.map(\.ms)
+        var r = HRVReading(start: a, end: b, beats: clean.count, excluded: span.count - clean.count,
+                           duringAFib: span.contains { $0.inAF })
+        guard clean.count >= 2 else { return r }
+        r.meanBpm = 60_000 / Stats.mean(clean)
+        r.rmssdMs = Stats.rmssd(clean)
+        r.sdnnMs = Stats.standardDeviation(clean)
+        r.pnn50 = Stats.pnn50(clean)
+        return r
     }
 
     private mutating func finishEpisode(at end: Double, pWaveShare: Double? = nil) -> AFibEpisode {
@@ -774,7 +900,8 @@ public struct RhythmDetector: Sendable {
                 runAlarmed = !swamped
                 // Only meaningful against an established sinus rhythm (not when a recording starts in AF).
                 if config.burstEnabled, baseline.count >= config.baselineWarmupBeats {
-                    ev += raise(.burst, at: s.t, reason: String(format: "Irregular run %.0f s", runLast - start), ecgSwamped: swamped)
+                    ev += raise(.burst, at: s.t, reason: String(format: "Irregular run %.0f s", runLast - start), ecgSwamped: swamped,
+                                rule: "\(config.irregularRunMinBeats) irregular beat-to-beat changes over \(Int(config.irregularRunSeconds)) s or more")
                 }
             }
         } else if let start = runStart {
@@ -1026,6 +1153,10 @@ public struct RhythmDetector: Sendable {
     private mutating func registerEctopic(_ found: EctopicBeat, at now: Double, verdict: BeatVerdict? = nil) -> [DetectorEvent] {
         var beat = found
         var verdict = verdict
+        // Out of HRV, whatever the ECG says about it: the beat and (for a doubled interval) its end.
+        irregularBeats.append(found.t)
+        if found.shape == .doubled { irregularBeats.append(found.t + found.rrMs / 2000) }
+        irregularBeats.removeAll { $0 < now - 1200 }
         if foundInECG(beat.t) {
             guard !ecgCounted.contains(beat.t) else { return [] }
             ecgCounted.append(beat.t)
@@ -1054,35 +1185,53 @@ public struct RhythmDetector: Sendable {
         }
         beat.moving = moving(at: beat.t)
         var ev: [DetectorEvent] = [.ectopic(beat)]
-        extraTimes.append(beat.t)
-        if beat.kind == .pac { pacTimes.append(beat.t) }
-        pacTimes.removeAll { $0 < now - 3600 }
-        extraTimes.removeAll { $0 < now - 3600 }
+        let coupling = beat.couplingPercent
+        extras.append((beat.t, beat.kind, coupling))
+        if beat.kind == .pac {
+            // A very early one counts more: the beats that set off AFib came at 45–50% of the interval before.
+            pacs.append((beat.t, coupling < config.veryEarlyCouplingPercent ? config.veryEarlyWeight : 1, coupling))
+        }
+        pacs.removeAll { $0.t < now - 3600 }
+        extras.removeAll { $0.t < now - 3600 }
 
         if beat.kind == .pac {
-            let inBurst = pacTimes.filter { $0 > beat.t - config.burstWindowSeconds }.count
-            let inEarly = pacTimes.filter { $0 > beat.t - config.earlyWarningWindowSeconds }.count
-            if config.burstEnabled, inBurst >= config.burstCount {
-                ev += raise(.burst, at: now, reason: "\(inBurst) early beats in \(Int(config.burstWindowSeconds)) s")
-            } else if config.earlyWarningEnabled, inEarly >= config.earlyWarningCount {
-                ev += raise(.earlyWarning, at: now, reason: "\(inEarly) early beats in \(Int(config.earlyWarningWindowSeconds / 60)) min")
+            func describe(_ list: [(t: Double, weight: Double, coupling: Double)], within: String) -> (count: Double, reason: String, beats: [AlarmBeat]) {
+                let veryEarly = list.filter { $0.weight > 1 }.count
+                let reason = "\(list.count) early beats in \(within)" + (veryEarly > 0 ? ", \(veryEarly) very early" : "")
+                return (list.reduce(0) { $0 + $1.weight }, reason, list.map { AlarmBeat(t: $0.t, kind: .pac, couplingPercent: $0.coupling) })
+            }
+            let weighting = String(format: " (one sooner than %.0f%% of the interval before counts %.1f)",
+                                   config.veryEarlyCouplingPercent, config.veryEarlyWeight)
+            let burst = describe(pacs.filter { $0.t > beat.t - config.burstWindowSeconds }, within: "\(Int(config.burstWindowSeconds)) s")
+            let early = describe(pacs.filter { $0.t > beat.t - config.earlyWarningWindowSeconds },
+                                 within: "\(Int(config.earlyWarningWindowSeconds / 60)) min")
+            if config.burstEnabled, burst.count >= Double(config.burstCount) {
+                ev += raise(.burst, at: now, reason: burst.reason,
+                            rule: "\(config.burstCount) early beats within \(Int(config.burstWindowSeconds)) s" + weighting, beats: burst.beats)
+            } else if config.earlyWarningEnabled, early.count >= Double(config.earlyWarningCount) {
+                ev += raise(.earlyWarning, at: now, reason: early.reason,
+                            rule: "\(config.earlyWarningCount) early beats within \(Int(config.earlyWarningWindowSeconds / 60)) min" + weighting,
+                            beats: early.beats)
             }
         }
-        let dense = extraTimes.filter { $0 > beat.t - config.denseBurstWindowSeconds }.count
-        if config.denseBurstEnabled, dense >= config.denseBurstCount {
-            ev += raise(.denseBurst, at: now, reason: "\(dense) extra beats in \(Int(config.denseBurstWindowSeconds / 60)) min")
+        let dense = extras.filter { $0.t > beat.t - config.denseBurstWindowSeconds }
+        if config.denseBurstEnabled, dense.count >= config.denseBurstCount {
+            ev += raise(.denseBurst, at: now, reason: "\(dense.count) extra beats in \(Int(config.denseBurstWindowSeconds / 60)) min",
+                        rule: "\(config.denseBurstCount) extra beats of any kind within \(Int(config.denseBurstWindowSeconds / 60)) min",
+                        beats: dense.map { AlarmBeat(t: $0.t, kind: $0.kind, couplingPercent: $0.coupling) })
         }
         return ev
     }
 
-    private mutating func raise(_ kind: AlarmKind, at t: Double, reason: String, ecgSwamped: Bool = false) -> [DetectorEvent] {
+    private mutating func raise(_ kind: AlarmKind, at t: Double, reason: String, ecgSwamped: Bool = false,
+                                rule: String? = nil, beats: [AlarmBeat]? = nil) -> [DetectorEvent] {
         let hr: Double? = {
             let beats = recent.active.filter { $0.t >= t - 10 }
             return beats.isEmpty ? nil : 60_000 / Stats.mean(beats.map(\.ms))
         }()
         let activity = motion.activity(at: t)
         let trigger = AlarmTrigger(t: t, kind: kind, reason: reason, heartRateBpm: hr, recentRR: Array(recent.active),
-                                   activity: activity)
+                                   activity: activity, rule: rule, beats: beats)
         let gated = kind != .afibOnset && kind != .signalLost
         // Log at most one held or extending trigger per alarm kind per minute.
         func limited(_ e: DetectorEvent) -> [DetectorEvent] {
@@ -1114,7 +1263,11 @@ public struct RhythmDetector: Sendable {
     private mutating func raiseSignalLost(at t: Double, lastBeat: Double) -> [DetectorEvent] {
         signalLost = true
         let ev: [DetectorEvent] = [.signalLost(t: t, lastBeat: lastBeat)]
-        return ev + raise(.signalLost, at: t, reason: String(format: "No data for %.0f min", (t - lastBeat) / 60))
+        let gap = t - lastBeat
+        let reason = gap < 120 ? String(format: "No data for %.0f s", gap) : String(format: "No data for %.0f min", gap / 60)
+        return ev + raise(.signalLost, at: t, reason: reason,
+                          rule: asleep && firstBeat != nil ? "No data for \(Int(config.signalLossSecondsAsleep)) s while asleep"
+                              : "No data for \(Int(config.signalLossSeconds / 60)) min")
     }
 
     private func clock(_ t: Double) -> String {

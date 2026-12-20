@@ -52,6 +52,22 @@ public struct EctopicBeat: Codable, Sendable, Hashable {
 
     /// rr / baseline.
     public var prematurity: Double { rrMs / baselineMs }
+    /// The interval ending at it as a percentage of the one before.
+    public var couplingPercent: Double { prevMs > 0 ? 100 * rrMs / prevMs : 100 }
+}
+
+/// A beat behind an alarm, for showing why it went off.
+public struct AlarmBeat: Codable, Sendable, Hashable {
+    public var t: Double
+    public var kind: EctopicKind
+    /// Its interval as a percentage of the one before.
+    public var couplingPercent: Double?
+
+    public init(t: Double, kind: EctopicKind, couplingPercent: Double?) {
+        self.t = t
+        self.kind = kind
+        self.couplingPercent = couplingPercent
+    }
 }
 
 public enum AlarmKind: String, Codable, Sendable, CaseIterable {
@@ -97,6 +113,10 @@ public struct AlarmTrigger: Codable, Sendable, Hashable {
     public var recentRR: [RRInterval]
     /// What the strap's accelerometer showed the wearer doing (nil in logs from before it was judged).
     public var activity: Activity?
+    /// The rule that fired, in words.
+    public var rule: String?
+    /// The beats behind it (extra beats for the beat rules).
+    public var beats: [AlarmBeat]?
 }
 
 public enum SuppressionReason: String, Codable, Sendable {
@@ -151,6 +171,10 @@ public enum DetectorEvent: Sendable, Hashable {
     case posture(t: Double, reading: PostureReading)
     /// Off the right side and no longer flat: the position alarm can stop.
     case positionCleared(t: Double)
+    /// In AFib the rate is climbing and the intervals tightening: conversion has often followed.
+    case conversionCue(t: Double, riseBpm: Double, spreadRatio: Double)
+    /// Outside AFib, a rate surge followed within a minute by a sharp drop. Logged only, for tuning.
+    case surgeRebound(t: Double, baselineBpm: Double, peakBpm: Double, lowBpm: Double)
 
     public var t: Double {
         switch self {
@@ -161,7 +185,7 @@ public enum DetectorEvent: Sendable, Hashable {
         case .afibOnset(let e), .afibLongEpisode(let e): e.confirmedAt
         case .afibEnd(let e): e.end ?? e.confirmedAt
         case .lowRate(let t, _, _), .signalLost(let t, _), .signalRestored(let t, _), .rateChange(let t, _): t
-        case .posture(let t, _), .positionCleared(let t): t
+        case .posture(let t, _), .positionCleared(let t), .conversionCue(let t, _, _), .surgeRebound(let t, _, _, _): t
         }
     }
 }
@@ -188,6 +212,7 @@ extension DetectorEvent {
         func f(_ x: Double) -> String { String(format: "%.0f", x) }
         func beatDetail(_ b: EctopicBeat) -> String {
             "shape=\(b.shape.rawValue) rr=\(f(b.rrMs)) prev=\(f(b.prevMs)) next=\(f(b.nextMs)) baseline=\(f(b.baselineMs)) run=\(b.runIndex)/\(b.runLength)"
+                + " coupling_pct=\(f(b.couplingPercent))"
                 + (b.couplingMs.map { " coupling=\(f($0))" } ?? "") + (b.ecgShape.map { " ecg_shape=\($0)" } ?? "")
                 + (b.ecgOffset.map { String(format: " ecg_offset=%.2f", $0) } ?? "")
                 + (b.strapMissed ? " strap_missed=true" : "") + (b.moving ? " moving=true" : "")
@@ -240,6 +265,10 @@ extension DetectorEvent {
             return EventRecord(t: t, type: "posture", subtype: r.posture.rawValue, detail: d)
         case .positionCleared(let t):
             return EventRecord(t: t, type: "position_ok")
+        case .conversionCue(let t, let rise, let ratio):
+            return EventRecord(t: t, type: "conversion_cue", detail: String(format: "rate_rise_bpm=%.0f spread_ratio=%.2f", rise, ratio))
+        case .surgeRebound(let t, let base, let peak, let low):
+            return EventRecord(t: t, type: "surge_rebound", detail: String(format: "baseline_bpm=%.0f peak_bpm=%.0f low_bpm=%.0f", base, peak, low))
         }
     }
 }

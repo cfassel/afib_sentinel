@@ -137,16 +137,19 @@ struct RealPauseTests {
         // Every other extra beat is in the ECG.
         #expect(ev.extraBeats.filter { $0.check == .ecgConfirmed }.count >= 45)
         // Most "couplets" are one odd-shaped beat then a normal one, counted once: that drops the
-        // 4:08 early warning and the 5:17 burst alarm (2 extra beats in 60 s, not 4).
+        // 5:17 burst alarm (2 extra beats in 60 s, not 4).
         #expect(ev.extraBeats.filter { $0.shape == .earlyThenNormal }.count >= 10)
         var strapOnly = Recordings.detector()
         let rr = strapOnly.replay(beats: beats)
         // No cooldown: each trigger once the last alarm was walked off sounds again (with the old
-        // 10-minute cooldown it was 10 and 8). The ECG still drops 5 of the strap's.
-        #expect(rr.alarms.count == 22)
-        #expect(ev.alarms.count == 17)
+        // 10-minute cooldown it was 10 and 8). Two very early beats (under 55% of the interval before)
+        // count as three, which adds the early warnings at 4:08, 4:30, 5:14, 5:27 and 6:01.
+        #expect(rr.alarms.count == 23)
+        #expect(ev.alarms.count == 21)
         #expect(!ev.alarms.contains { $0.kind == .burst && abs($0.t - Recordings.at(10, "05:17:36")) < 60 })
-        #expect(!ev.alarms.contains { abs($0.t - Recordings.at(10, "04:08:51")) < 60 })
+        let early408 = try #require(ev.alarms.first { abs($0.t - Recordings.at(10, "04:08:51")) < 60 })
+        #expect(early408.beats?.count == 2)
+        #expect(early408.beats?.allSatisfy { ($0.couplingPercent ?? 100) < 55 } == true)
         // 2:36:42 came straight after a 4 s jump in the beat clock, so even without ECG it's ignored.
         #expect(!rr.pauses.contains { abs($0.t - Recordings.at(10, "02:36:42")) < 2 })
 

@@ -118,7 +118,7 @@ struct PostureAlarmTests {
     func earlyWarning(pose: SyntheticACC.Pose, asleep: Bool = true) -> [DetectorEvent] {
         var g = SyntheticRR()
         g.sinus(bpm: 60, seconds: 300)
-        for _ in 0..<3 { g.pac(bpm: 60); g.sinus(bpm: 60, seconds: 25) }
+        for _ in 0..<3 { g.pac(bpm: 60, coupling: 0.6); g.sinus(bpm: 60, seconds: 25) }
         var a = SyntheticACC(start: g.samples.first!.t - 5)
         a.add(pose, seconds: g.samples.last!.t - a.t + 5)
         var d = RhythmDetector(config: DetectorConfig(), timeZone: pacific)
@@ -158,7 +158,7 @@ struct PostureAlarmTests {
     func noAccelerometer() {
         var g = SyntheticRR()
         g.sinus(bpm: 60, seconds: 300)
-        for _ in 0..<3 { g.pac(bpm: 60); g.sinus(bpm: 60, seconds: 25) }
+        for _ in 0..<3 { g.pac(bpm: 60, coupling: 0.6); g.sinus(bpm: 60, seconds: 25) }
         let ev = run(g.samples)
         #expect(ev.alarms.count == 1)
         #expect(ev.alarms.first?.activity == .unknown)

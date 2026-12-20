@@ -278,7 +278,7 @@ struct ExtraBeatECGTests {
         #expect(ev.alarms.isEmpty)
 
         // The same R-R stream without ECG would have alarmed.
-        #expect(s.replay(withECG: false, config: Self.allDay).alarms.contains { $0.kind == .earlyWarning })
+        #expect(s.replay(withECG: false, config: Self.allDay).alarms.contains { $0.kind == .earlyWarning || $0.kind == .burst })
     }
 
     @Test("Early beats in a noisy stretch of ECG are logged but not counted")

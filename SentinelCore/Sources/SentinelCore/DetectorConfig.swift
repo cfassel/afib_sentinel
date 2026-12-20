@@ -56,6 +56,11 @@ public struct DetectorConfig: Codable, Sendable, Equatable {
     public var earlyWarningCount = 3
     /// ...within this many seconds.
     public var earlyWarningWindowSeconds: Double = 600
+    /// An early beat coming sooner than this share of the interval before it counts `veryEarlyWeight`
+    /// times towards the early warning and burst: 48% of the early beats in the 15 minutes before an
+    /// onset (Dec 6–20) came under 55%, against 22% of the rest.
+    public var veryEarlyCouplingPercent: Double = 55
+    public var veryEarlyWeight: Double = 1.5
 
     public var burstEnabled = true
     /// Burst: this many premature beats...
@@ -81,8 +86,11 @@ public struct DetectorConfig: Codable, Sendable, Equatable {
     /// Alarms (other than AFib onset and lost signal) only sound inside this window.
     public var quietWindow = DailyWindow(startMinute: 22 * 60, endMinute: 8 * 60)
 
-    /// Alarm when no data arrives for this long.
+    /// Alarm when no data arrives for this long...
     public var signalLossSeconds: Double = 180
+    /// ...or, asleep and once beats have come, this long (a dead strap shouldn't fail silently; asleep
+    /// gaps of a minute or more never happened on Dec 10–20).
+    public var signalLossSecondsAsleep: Double = 60
 
     // MARK: Position (asleep, with a bedtime calibration)
     // Rolling onto the right side or lying flat came before onsets on Nov 24, Dec 8 and Dec 15.
@@ -129,6 +137,12 @@ public struct DetectorConfig: Codable, Sendable, Equatable {
     /// An irregular change resets the hold if the last 30 s are still this irregular.
     public var conversionResetIrregularFraction: Double = 0.25
     public var longEpisodeNoticeSeconds: Double = 12 * 3600
+    /// The conversion cue: in AFib, the rate this much above 15–40 minutes earlier and the spread of
+    /// intervals (ms) at most this share of it, for this many minutes. It came 4–40 minutes before 3 of
+    /// 7 conversions on Dec 6–20, and about 8 times in 57 hours of AFib without one within 30 minutes.
+    public var conversionCueRiseBpm: Double = 15
+    public var conversionCueSpreadRatio: Double = 0.75
+    public var conversionCueMinutes: Int = 5
 
     // MARK: Low rate
     public var lowRateBpm: Double = 55

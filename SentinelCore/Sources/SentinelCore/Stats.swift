@@ -153,3 +153,19 @@ struct TimeWindow: Sendable {
         head = 0
     }
 }
+
+/// HRV over a stretch, from clean intervals only (no extra beats, the interval after each, noise or AFib).
+public struct HRVReading: Sendable, Equatable {
+    public var start: Double
+    public var end: Double
+    /// Clean intervals it's worked out from, and those left out.
+    public var beats: Int
+    public var excluded: Int
+    public var meanBpm: Double?
+    public var rmssdMs: Double?
+    public var sdnnMs: Double?
+    /// Share of successive differences over 50 ms.
+    public var pnn50: Double?
+    /// Possible AFib during it: no HRV then.
+    public var duringAFib: Bool
+}

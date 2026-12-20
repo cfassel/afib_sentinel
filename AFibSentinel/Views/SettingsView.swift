@@ -31,8 +31,8 @@ struct SettingsView: View {
                 Section {
                     Toggle("Burst alarm", isOn: $store.detector.burstEnabled)
                     Stepper("\(store.detector.burstCount) early beats", value: $store.detector.burstCount, in: 2...10)
-                    Stepper("within \(Int(store.detector.burstWindowSeconds)) s", value: $store.detector.burstWindowSeconds, in: 15...300, step: 15)
-                    Stepper("or irregular run ≥ \(Int(store.detector.irregularRunSeconds)) s", value: $store.detector.irregularRunSeconds, in: 3...30)
+                    Stepper("within \(Int(store.detector.burstWindowSeconds))\u{00A0}s", value: $store.detector.burstWindowSeconds, in: 15...300, step: 15)
+                    Stepper("or irregular run ≥\u{00A0}\(Int(store.detector.irregularRunSeconds))\u{00A0}s", value: $store.detector.irregularRunSeconds, in: 3...30)
                     Toggle("Possible-AFib alarm", isOn: $store.detector.afibOnsetAlarmEnabled)
                 } header: {
                     Text("Urgent alarms")
@@ -52,7 +52,7 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Stepper("Below \(Int(store.detector.lowRateBpm)) bpm", value: $store.detector.lowRateBpm, in: 40...70)
+                    Stepper("Below \(Int(store.detector.lowRateBpm))\u{00A0}bpm", value: $store.detector.lowRateBpm, in: 40...70)
                     MinutesStepper(title: "for", seconds: $store.detector.lowRateSeconds, range: 1...10)
                     Toggle("Soft chime", isOn: $store.app.chimeOnLowRate)
                 } header: {
@@ -63,7 +63,7 @@ struct SettingsView: View {
 
                 Section {
                     Toggle("Right side", isOn: $store.detector.rightSideAlarmEnabled)
-                    Stepper("after \(Int(store.detector.rightSideSeconds)) s", value: $store.detector.rightSideSeconds, in: 5...120, step: 5)
+                    Stepper("after \(Int(store.detector.rightSideSeconds))\u{00A0}s", value: $store.detector.rightSideSeconds, in: 5...120, step: 5)
                         .disabled(!store.detector.rightSideAlarmEnabled)
                     Toggle("Lying flat", isOn: $store.detector.flatAlarmEnabled)
                     MinutesStepper(title: "after", seconds: $store.detector.flatSeconds, range: 1...10)
@@ -84,20 +84,20 @@ struct SettingsView: View {
                 } header: {
                     Text("Stopping an alarm")
                 } footer: {
-                    Text("Asleep, a heart alarm has no button: it stops once you've walked this many steps with your phone, so you can't switch it off half asleep. The phone counts steps while locked too. Until you're walking, Apple's backup alarm comes back every \(Int(AlarmController.backupRepeat / 60)) min, and at once if you turn the volume down. If steps aren't counted, a Stop button appears after \(Int(WalkCheck.escapeAfter / 60)) min. Lost-signal alarms and awake alerts stop with a tap. Needs Motion & Fitness access.")
+                    Text("Asleep, a heart alarm has no button: it stops once you've walked this many steps with your phone, so you can't switch it off half asleep. The phone counts steps while locked too. Until you're walking, Apple's backup alarm comes back every \(Int(AlarmController.backupRepeat / 60))\u{00A0}min, and at once if you turn the volume down. If steps aren't counted, a Stop button appears after \(Int(WalkCheck.escapeAfter / 60))\u{00A0}min. Lost-signal alarms and awake alerts stop with a tap. Needs Motion & Fitness access.")
                 }
 
                 Section {
                     Toggle("Take over phone volume", isOn: $store.app.overrideVolume)
                     Toggle("Volume to 100% at bedtime", isOn: $store.app.bedtimeVolume)
                         .disabled(!store.app.overrideVolume)
-                    Stepper("Full volume after \(Int(store.app.alarmRampSeconds)) s",
+                    Stepper("Full volume after \(Int(store.app.alarmRampSeconds))\u{00A0}s",
                             value: $store.app.alarmRampSeconds, in: 10...120, step: 5)
                     Toggle("Backup system alarm (iOS 26)", isOn: $store.app.useAlarmKit)
                 } header: {
                     Text("Alarm sound")
                 } footer: {
-                    Text("Alarms start soft and rise to full volume, even with Silent, Do Not Disturb or Sleep Focus on. iOS lets Sentinel change the volume only while it's open, so it turns the media volume to 100% when you start the night and puts yours back when you stop. Don't turn it down during the night. If you haven't dismissed an alarm after \(Int(AlarmController.backupDelay)) s (\(Int(AlarmController.quietBackupDelay)) s if the volume was low), or the app stops getting data, Apple's alarm also rings. That one plays at your ringer volume: in iOS Settings › Sounds & Haptics, turn Ringtone and Alerts up and Change with Buttons off.")
+                    Text("Alarms start soft and rise to full volume, even with Silent, Do Not Disturb or Sleep Focus on. iOS lets AFib Sentinel change the volume only while it's open, so it turns the media volume to 100% when you start the night and puts yours back when you stop. Don't turn it down during the night. If you haven't dismissed an alarm after \(Int(AlarmController.backupDelay))\u{00A0}s (\(Int(AlarmController.quietBackupDelay))\u{00A0}s if the volume was low), or the app stops getting data, Apple's alarm also rings. That one plays at your ringer volume: in iOS Settings › Sounds & Haptics, turn Ringtone and Alerts up and Change with Buttons off.")
                 }
 
                 Section {
@@ -136,8 +136,8 @@ private struct AdvancedSettings: View {
                 Decimal(title: "RMSSD above", value: $store.detector.afibRMSSDFraction, range: 0.05...0.3, step: 0.01,
                         suffix: "of the mean interval", percent: true)
                 Decimal(title: "Entropy (COSEn) above", value: $store.detector.afibCOSEnMin, range: -2.0...(-0.5), step: 0.1)
-                Stepper("Sustained \(Int(store.detector.afibSustainSeconds)) s", value: $store.detector.afibSustainSeconds, in: 10...180, step: 5)
-                Stepper("Back to normal after \(Int(store.detector.conversionHoldSeconds)) s regular", value: $store.detector.conversionHoldSeconds, in: 30...300, step: 10)
+                Stepper("Sustained \(Int(store.detector.afibSustainSeconds))\u{00A0}s", value: $store.detector.afibSustainSeconds, in: 10...180, step: 5)
+                Stepper("Back to normal after \(Int(store.detector.conversionHoldSeconds))\u{00A0}s regular", value: $store.detector.conversionHoldSeconds, in: 30...300, step: 10)
                 Decimal(title: "…with P waves in", value: $store.detector.conversionPWaveFraction, range: 0.5...0.95, step: 0.05,
                         suffix: "of beats", percent: true)
             } header: {
@@ -149,9 +149,14 @@ private struct AdvancedSettings: View {
                 Decimal(title: "Hidden beat from", value: $store.detector.hiddenBeatMinRatio, range: 1.5...2.0, step: 0.05, suffix: "× baseline")
                 Decimal(title: "Hidden beat to", value: $store.detector.hiddenBeatMaxRatio, range: 2.0...2.6, step: 0.05, suffix: "× baseline")
                 Stepper("Baseline: median of \(store.detector.baselineBeats) beats", value: $store.detector.baselineBeats, in: 10...60, step: 5)
+                Stepper("Very early: under \(Int(store.detector.veryEarlyCouplingPercent))% of the interval before",
+                        value: $store.detector.veryEarlyCouplingPercent, in: 40...70, step: 5)
+                Decimal(title: "…counts", value: $store.detector.veryEarlyWeight, range: 1...3, step: 0.5, suffix: "× towards the alarm")
             }
             Section("Signal") {
-                MinutesStepper(title: "No-data alarm after", seconds: $store.detector.signalLossSeconds, range: 1...10)
+                Stepper("No-data alarm asleep after \(Int(store.detector.signalLossSecondsAsleep))\u{00A0}s",
+                        value: $store.detector.signalLossSecondsAsleep, in: 30...300, step: 10)
+                MinutesStepper(title: "…awake after", seconds: $store.detector.signalLossSeconds, range: 1...10)
                 Decimal(title: "Noise if artifacts ≥", value: $store.detector.noiseFraction, range: 0.05...0.3, step: 0.01, percent: true)
             }
         }
@@ -165,7 +170,7 @@ private struct MinutesStepper: View {
     let range: ClosedRange<Int>
 
     var body: some View {
-        Stepper("\(title) \(Int(seconds / 60)) min", value: Binding(get: { Int(seconds / 60) }, set: { seconds = Double($0 * 60) }), in: range)
+        Stepper("\(title) \(Int(seconds / 60))\u{00A0}min", value: Binding(get: { Int(seconds / 60) }, set: { seconds = Double($0 * 60) }), in: range)
     }
 }
 
@@ -179,7 +184,9 @@ private struct Decimal: View {
 
     var body: some View {
         Stepper(value: $value, in: range, step: step) {
-            Text("\(title) \(percent ? String(format: "%.0f%%", value * 100) : String(format: "%.2f", value)) \(suffix)")
+            // Non-breaking spaces keep a number with its unit when the label wraps.
+            let number = percent ? String(format: "%.0f%%", value * 100) : value.formatted(.number.precision(.fractionLength(0...2)))
+            Text("\(title) \(number)\(suffix.isEmpty ? "" : "\u{00A0}" + suffix)")
         }
     }
 }

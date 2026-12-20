@@ -31,6 +31,9 @@ final class NightSession {
     private(set) var mode: SessionMode = .night
     /// A bedtime posture calibration under way (or just finished, for its sheet to show).
     private(set) var calibrator: PostureCalibrator?
+    /// A 2-minute HRV check: when it started, and its reading once done.
+    private(set) var hrvCheck: (start: Date, reading: HRVReading?)?
+    static let hrvCheckSeconds: TimeInterval = 120
 
     /// The last few seconds of ECG for the live strip (redraws on its own; not observed).
     @ObservationIgnored let liveECG = LiveECG()
@@ -189,6 +192,27 @@ final class NightSession {
     func startCalibration() { calibrator = PostureCalibrator() }
 
     func endCalibration() { calibrator = nil }
+
+    // MARK: - HRV check
+
+    /// Two minutes sitting or lying still; the reading leaves out extra beats, noise and AFib.
+    func startHRVCheck() { hrvCheck = (Date(), nil) }
+
+    func endHRVCheck() { hrvCheck = nil }
+
+    private func finishHRVCheckIfDue(now: Date) {
+        guard let check = hrvCheck, check.reading == nil, let d = detector,
+              now.timeIntervalSince(check.start) >= Self.hrvCheckSeconds else { return }
+        let a = check.start.timeIntervalSince1970
+        let r = d.hrv(from: a, to: a + Self.hrvCheckSeconds)
+        hrvCheck = (check.start, r)
+        var detail = "beats=\(r.beats) excluded=\(r.excluded)"
+        if r.duringAFib { detail += " during_afib=true" }
+        if let v = r.rmssdMs { detail += String(format: " rmssd_ms=%.0f", v) }
+        if let v = r.sdnnMs { detail += String(format: " sdnn_ms=%.0f", v) }
+        if let v = r.pnn50 { detail += String(format: " pnn50=%.0f%%", v * 100) }
+        log(EventRecord(t: a, type: "hrv_check", heartRateBpm: r.meanBpm, detail: detail))
+    }
 
     private func feedCalibration(times: [Double], samples: [PolarPMD.ACCSample]) {
         guard var c = calibrator, c.step != nil else { return }
@@ -408,11 +432,14 @@ final class NightSession {
                 activeAlarm = a
             case .positionCleared:
                 if activeAlarm?.kind == .position { dismissAlarm(by: .rolled) }
+            case .conversionCue:
+                alarms.notify(title: "Conversion often follows", body: "Your rate is climbing and the rhythm tightening. Keep moving.",
+                              level: .passive, sound: nil)
             case .afibOnset(let ep):
                 recorder?.update { $0.afibEpisodes += 1 }
                 if ep.inProgressAtRecordingStart {
                     alarms.notify(title: "Irregular rhythm since recording started",
-                                  body: "Sentinel is tracking it as a possible AFib episode.", level: .passive)
+                                  body: "AFib Sentinel is tracking it as a possible AFib episode.", level: .passive)
                 }
             case .afibLongEpisode(let ep):
                 let reach = Date(timeIntervalSince1970: ep.start + 24 * 3600).formatted(date: .abbreviated, time: .shortened)
@@ -451,6 +478,7 @@ final class NightSession {
             handle(ev)
             snapshot = detector!.snapshot(now: now.timeIntervalSince1970)
         }
+        finishHRVCheckIfDue(now: now)
         // Conversion records need the 10 minutes after the end.
         let due = pendingConversionRecords.filter { now.timeIntervalSince1970 > $0 + 600 }
         for end in due { recorder?.saveConversionRecord(end: end) }
@@ -461,7 +489,7 @@ final class NightSession {
         phoneBatteryWarning = level >= 0 && level < 0.2 && unplugged
         if phoneBatteryWarning, !batteryWarned {
             batteryWarned = true
-            alarms.notify(title: "Phone battery below 20%", body: "Plug in your phone so Sentinel can keep recording.", level: .timeSensitive)
+            alarms.notify(title: "Phone battery below 20%", body: "Plug in your phone so AFib Sentinel can keep recording.", level: .timeSensitive)
             log(EventRecord(t: now.timeIntervalSince1970, type: "phone_battery_low", detail: String(format: "level=%.0f%%", level * 100)))
         }
         if let rec = recorder {
@@ -549,9 +577,9 @@ final class NightSession {
 enum Format {
     static func duration(_ s: TimeInterval) -> String {
         let m = Int(s / 60)
-        if m >= 60 { return "\(m / 60) h \(m % 60) min" }
-        if m >= 1 { return "\(m) min" }
-        return "\(Int(s)) s"
+        if m >= 60 { return "\(m / 60)\u{00A0}h \(m % 60)\u{00A0}min" }
+        if m >= 1 { return "\(m)\u{00A0}min" }
+        return "\(Int(s))\u{00A0}s"
     }
 
     static func clock(_ t: Double) -> String {

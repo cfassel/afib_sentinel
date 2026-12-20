@@ -204,6 +204,10 @@ for e in all {
         print(String(format: "🛏  %@  %@%@ (raised %.0f°, rolled %.0f°)", when(t), r.posture.rawValue, flat, r.incline, r.roll))
     case .positionCleared(let t):
         print("🛏  \(when(t))  off the right side and not flat: position alarm stops")
+    case .conversionCue(let t, let rise, let ratio):
+        print(String(format: "🏃 %@  rate up %.0f bpm, intervals tighter (%.2f): conversion often follows, keep moving", when(t), rise, ratio))
+    case .surgeRebound(let t, let base, let peak, let low):
+        print(String(format: "↕️  %@  surge then rebound: %.0f → %.0f → %.0f bpm (logged only)", when(t), base, peak, low))
     case .artifact:
         break
     }

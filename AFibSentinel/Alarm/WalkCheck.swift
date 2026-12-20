@@ -100,8 +100,8 @@ final class WalkCheck {
         switch access {
         case .ready: break
         case .unsupported: state = .unavailable("This phone can't count steps."); return
-        case .notAsked: state = .unavailable("Sentinel hasn't been allowed to count steps yet."); return
-        case .denied: state = .unavailable("Motion & Fitness is off for Sentinel in iOS Settings."); return
+        case .notAsked: state = .unavailable("AFib Sentinel hasn't been allowed to count steps yet."); return
+        case .denied: state = .unavailable("Motion & Fitness is off for AFib Sentinel in iOS Settings."); return
         }
         state = .counting
         // CoreMotion calls back on a queue of its own.

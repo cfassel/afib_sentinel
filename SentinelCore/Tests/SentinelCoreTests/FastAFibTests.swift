@@ -88,7 +88,9 @@ struct RealFastAFibTests {
         let ev = try replay(Self.night16)
         #expect(ev.onsets.count == 1)
         let onset = try #require(ev.onsets.first)
-        #expect(abs(onset.start - Recordings.at(16, "21:58:39")) < 60)
+        // The first irregular beat, not the confirmation (the banner once said 10:16 for a 9:58 onset).
+        #expect(abs(onset.start - Recordings.at(16, "21:58:39")) < 20)
+        #expect(onset.confirmedAt - onset.start < 90)
         #expect(ev.ends.count == 1)
         let end = try #require(ev.ends.first?.end)
         #expect(abs(end - Recordings.at(17, "07:22:41")) < 120)
