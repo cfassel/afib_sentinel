@@ -62,6 +62,16 @@ buzzes once and shows a lock-screen notice instead (`alarm_suppressed` with `wal
 torso upright and moving for most of the last 12 s, so standing still and then moving as the extra beat
 comes still sounds the alarm. With no accelerometer data, every trigger sounds.
 
+## Possible AFib
+
+A 30-second window looks like AFib when its intervals vary a lot (standard deviation over 12% of the mean
+interval, RMSSD over 10%), at least 40% of beat-to-beat changes exceed 10%, they don't repeat a 2–4 beat
+pattern (bigeminy, trigeminy), and their entropy (COSEn, Lake and Moorman 2011) is above −1.3. All of it is
+relative to the heart rate, so AFib at 150 bpm counts as much as at 80. Held for 30 s it's an episode,
+dated back to the first irregular beat. It ends after 60 s of regular beats with the entropy back below
+−1.3, and noise or a data gap restarts that count. Strap noise means impossible intervals (under 300 ms),
+not just fast ones: fast AFib has plenty of 300–350 ms beats.
+
 ## Looking back
 
 History › a recording › **Browse ECG** (or **Scroll back through tonight** on the Record tab while
@@ -131,5 +141,6 @@ present.
 - Walking vs lying or still comes from fixed thresholds on the strap's accelerometer (torso within 35° of
   upright, 50 mg of wobble), checked against every alarm on the Dec 10–20 recordings but tuned on Dec 18
   and Dec 20. Buzzes and extended alarms are logged at most once a minute per alarm kind.
+- Possible AFib is called from the R-R intervals alone. Checking each beat for a P wave isn't built yet.
 - Not built yet: the position alert, the night report PDF, sleep stages,
   iCloud backup.

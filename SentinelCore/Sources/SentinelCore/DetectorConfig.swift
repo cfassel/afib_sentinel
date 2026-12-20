@@ -35,9 +35,14 @@ public struct DetectorConfig: Codable, Sendable, Equatable {
     public var hiddenBeatMinRatio: Double = 1.75
     public var hiddenBeatMaxRatio: Double = 2.3
 
-    /// A 30 s window is noise when at least this share of intervals are artifacts or shorter than `noiseShortRRMs`.
+    /// A 30 s window is noise when at least this share of intervals are artifacts or shorter than `noiseShortRRMs`...
     public var noiseFraction: Double = 0.10
     public var noiseShortRRMs: Double = 350
+    /// ...and at least this share are artifacts (under `minValidRRMs`). Fast AFib has plenty of 300–350 ms
+    /// beats but no impossible ones: at about 150 bpm on Dec 16 the rule without this called it noise for
+    /// minutes at a time (and every other such stretch, Dec 7–19, was AFib too), while loose-strap noise
+    /// on Dec 7 and 9 had 15–18% of intervals under 300 ms.
+    public var noiseArtifactFraction: Double = 0.05
 
     /// Report a pause when no beat of any kind occurred for this long.
     public var pauseMs: Double = 2000
@@ -80,14 +85,23 @@ public struct DetectorConfig: Codable, Sendable, Equatable {
     public var signalLossSeconds: Double = 180
 
     // MARK: Possible AFib
+    // Every measure is relative to the rate: at 150 bpm AFib's intervals shrink, and fixed thresholds
+    // (RMSSD over 100 ms) called it regular (Dec 16, 10:14 pm).
     /// Beat-to-beat change larger than this fraction of the local interval counts as irregular.
     public var irregularDiffFraction: Double = 0.10
     public var afibWindowSeconds: Double = 30
     public var afibMinBeats = 15
+    /// Standard deviation over the mean interval.
     public var afibCV: Double = 0.12
-    public var afibRMSSDMs: Double = 100
-    /// Share of irregular beat-to-beat changes in the window (keeps single extra beats out).
-    public var afibIrregularFraction: Double = 0.5
+    /// RMSSD over the mean interval (0.10 is 100 ms at 60 bpm, 40 ms at 150).
+    public var afibRMSSDFraction: Double = 0.10
+    /// Share of irregular beat-to-beat changes in the window (keeps single extra beats out). Fast AFib
+    /// dips to 0.41 (Dec 16 and 19, 140–150 bpm); entropy (`afibCOSEnMin`) keeps extra beats out below 0.5.
+    public var afibIrregularFraction: Double = 0.4
+    /// Entropy of the intervals, COSEn (`Stats.cosen`), above this. AFib on Dec 6–19 scored above it in
+    /// almost every 30 s window; sinus, extra beats included, scored −1.7 to −2.5. An episode ends only once
+    /// the rhythm is back below it.
+    public var afibCOSEnMin: Double = -1.3
     /// Above this share of intervals repeating a 2–4 beat pattern, it's bigeminy/trigeminy, not AF.
     public var afibMaxPatternFraction: Double = 0.6
     /// The window must stay irregular this long to confirm.
@@ -96,7 +110,7 @@ public struct DetectorConfig: Codable, Sendable, Equatable {
     public var onsetRegularStreak = 8
 
     // MARK: Conversion
-    /// Rhythm must hold regular this long to end an episode.
+    /// Rhythm must hold regular this long to end an episode (noise restarts it).
     public var conversionHoldSeconds: Double = 60
     /// Allowed share of irregular changes during that hold (isolated extra beats).
     public var conversionMaxIrregularFraction: Double = 0.2
@@ -113,9 +127,21 @@ public struct DetectorConfig: Codable, Sendable, Equatable {
 }
 
 extension DetectorConfig {
-    /// Decodes saved settings, filling any keys added since they were saved with defaults.
+    /// Defaults that changed after settings were first saved. The app saves every value, so a saved
+    /// value still equal to the old default (never changed by the user) takes the new one.
+    static let changedDefaults: [(key: String, old: Double, new: Double)] = [
+        ("afibIrregularFraction", 0.5, 0.4),   // Dec 20, 2026: fast AFib (Hardening Plan change 2)
+    ]
+
+    /// Decodes saved settings, filling any keys added since they were saved with defaults and
+    /// moving untouched old defaults to the new ones.
     public static func decodeMerged(from data: Data) -> DetectorConfig {
-        decodeWithDefaults(DetectorConfig.self, from: data, defaults: DetectorConfig())
+        var upgraded = data
+        if var stored = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            for c in changedDefaults where (stored[c.key] as? Double) == c.old { stored[c.key] = c.new }
+            if let d = try? JSONSerialization.data(withJSONObject: stored) { upgraded = d }
+        }
+        return decodeWithDefaults(DetectorConfig.self, from: upgraded, defaults: DetectorConfig())
     }
 }
 

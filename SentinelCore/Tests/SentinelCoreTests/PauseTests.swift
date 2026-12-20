@@ -406,6 +406,18 @@ extension PauseScenario {
     /// Intervals an irregular rhythm might have, in seconds.
     static let uneven = [0.82, 0.55, 0.98, 0.61, 0.47, 0.9, 0.58, 1.05, 0.7, 0.5, 0.86, 0.6]
 
+    /// AFib for `seconds`: irregular and never repeating (unlike `irregular`, a fixed 12-beat cycle,
+    /// which the entropy check rightly doesn't call AFib).
+    mutating func fibrillation(_ seconds: Double) {
+        let end = (trueBeats.last ?? Self.start) + seconds
+        var t = trueBeats.last ?? Self.start
+        while true {
+            t += 0.72 * (1 + 0.35 * jitter())
+            if t > end { break }
+            trueBeats.append(t)
+        }
+    }
+
     /// The heart itself beats irregularly for `seconds`.
     mutating func irregular(_ seconds: Double) {
         let from = trueBeats.last ?? Self.start
@@ -481,7 +493,7 @@ struct IrregularRunTests {
         var s = PauseScenario()
         s.regular(200)  // past the first 2 minutes, when AFib counts as already under way
         let a = s.trueBeats.last!
-        s.irregular(150)
+        s.fibrillation(150)
         s.makeStrap()
         s.artifact = [(a - 1)...(a + 155)]
         #expect(alarms(s.replay(), .afibOnset).count == 1)

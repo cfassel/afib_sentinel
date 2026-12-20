@@ -75,6 +75,33 @@ public enum Stats {
         }
         return saa > 0 && sbb > 0 ? sab / (saa * sbb).squareRoot() : 0
     }
+
+    /// Coefficient of sample entropy, COSEn (Lake and Moorman, Am J Physiol Heart 2011), of R-R intervals
+    /// in ms: sample entropy with templates of one beat, plus ln(2r / mean interval). The last term makes
+    /// it read the same at any rate. The tolerance r starts at 30 ms and widens by 10 ms until at least
+    /// 5 pairs of beats match for two beats running (up to 200 ms; no match even then is +∞). Irregular
+    /// rhythm (AFib) scores high, regular rhythm low. Nil under 10 intervals.
+    public static func cosen(_ ms: [Double]) -> Double? {
+        let n = ms.count
+        guard n >= 10 else { return nil }
+        var r = 30.0
+        var a = 0, b = 0
+        while true {
+            a = 0
+            b = 0
+            for i in 0..<(n - 1) {
+                let x = ms[i], next = ms[i + 1]
+                for j in (i + 1)..<(n - 1) where abs(x - ms[j]) <= r {
+                    b += 1
+                    if abs(next - ms[j + 1]) <= r { a += 1 }
+                }
+            }
+            if a >= 5 || r >= 200 { break }
+            r += 10
+        }
+        guard a > 0, b > 0 else { return .infinity }
+        return -log(Double(a) / Double(b)) + log(2 * r / mean(ms))
+    }
 }
 
 /// Median of the last `capacity` values added.

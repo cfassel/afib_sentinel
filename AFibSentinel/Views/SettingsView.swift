@@ -118,13 +118,15 @@ private struct AdvancedSettings: View {
         Form {
             Section {
                 Decimal(title: "CV above", value: $store.detector.afibCV, range: 0.05...0.3, step: 0.01)
-                Stepper("RMSSD above \(Int(store.detector.afibRMSSDMs)) ms", value: $store.detector.afibRMSSDMs, in: 40...250, step: 10)
+                Decimal(title: "RMSSD above", value: $store.detector.afibRMSSDFraction, range: 0.05...0.3, step: 0.01,
+                        suffix: "of the mean interval", percent: true)
+                Decimal(title: "Entropy (COSEn) above", value: $store.detector.afibCOSEnMin, range: -2.0...(-0.5), step: 0.1)
                 Stepper("Sustained \(Int(store.detector.afibSustainSeconds)) s", value: $store.detector.afibSustainSeconds, in: 10...180, step: 5)
                 Stepper("Back to normal after \(Int(store.detector.conversionHoldSeconds)) s regular", value: $store.detector.conversionHoldSeconds, in: 30...300, step: 10)
             } header: {
                 Text("Possible AFib (30 s window)")
             } footer: {
-                Text("Dec 6: sinus had CV 0.02–0.04 and RMSSD 16–30 ms; AFib had CV 0.21–0.29 and RMSSD 210–370 ms.")
+                Text("All relative to the heart rate, so fast AFib counts too. Dec 6: sinus had CV 0.02–0.04; AFib had CV 0.21–0.29. On Dec 6–19 AFib's entropy was above −1.3 in almost every 30 s window, sinus −1.7 to −2.5. Back to normal needs the time below with regular beats, no noise, and entropy below the line.")
             }
             Section("Extra beats") {
                 Decimal(title: "Hidden beat from", value: $store.detector.hiddenBeatMinRatio, range: 1.5...2.0, step: 0.05, suffix: "× baseline")

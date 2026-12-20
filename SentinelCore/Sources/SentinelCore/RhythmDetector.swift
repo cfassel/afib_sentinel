@@ -216,6 +216,7 @@ public struct RhythmDetector: Sendable {
         let short = valid.reduce(0) { $0 + ($1.ms < config.noiseShortRRMs ? 1 : 0) }
         let total = valid.count + artifactTimes.count
         let nowNoisy = total >= 5 && Double(short + artifactTimes.count) / Double(total) >= config.noiseFraction
+            && Double(artifactTimes.count) / Double(total) >= config.noiseArtifactFraction
         if nowNoisy { lastNoisyAt = t }
         if nowNoisy, !noisy {
             noisy = true
@@ -370,6 +371,9 @@ public struct RhythmDetector: Sendable {
             irregularSince = nil
             resetIrregularRun()
             lastValid = nil
+            // Noise isn't regular rhythm: the count towards "back in normal rhythm" starts over. It used
+            // to run on through noise, which ended Dec 16's AFib at 10:14 pm and 5:59 am.
+            candidateEnd = nil
             return []
         }
         guard let p = lastValid else {
@@ -398,7 +402,9 @@ public struct RhythmDetector: Sendable {
                 endRegular += 1
             }
             if let ce = candidateEnd, s.t - ce >= config.conversionHoldSeconds,
-               Double(endIrregular) / Double(max(1, endRegular + endIrregular)) <= config.conversionMaxIrregularFraction {
+               Double(endIrregular) / Double(max(1, endRegular + endIrregular)) <= config.conversionMaxIrregularFraction,
+               windowCOSEn().map({ $0 <= config.afibCOSEnMin }) ?? true {
+                // The P-wave check (Hardening Plan change 5) will be required here too.
                 ev.append(.afibEnd(finishEpisode(at: ce)))
                 return ev
             }
@@ -419,8 +425,9 @@ public struct RhythmDetector: Sendable {
         }
 
         let looksLikeAF = m.beats >= config.afibMinBeats && m.cv > config.afibCV
-            && m.rmssd > config.afibRMSSDMs && m.irregularFraction >= config.afibIrregularFraction
+            && m.rmssd > config.afibRMSSDFraction * m.meanMs && m.irregularFraction >= config.afibIrregularFraction
             && repeatingPatternFraction() < config.afibMaxPatternFraction
+            && (windowCOSEn() ?? -.infinity) > config.afibCOSEnMin
         if looksLikeAF {
             if irregularSince == nil { irregularSince = s.t }
             if let since = irregularSince, s.t - since >= config.afibSustainSeconds {
@@ -460,6 +467,9 @@ public struct RhythmDetector: Sendable {
             beats: w.count, meanMs: mean, cv: variance.squareRoot() / mean,
             rmssd: (ssd / (n - 1)).squareRoot(), irregularFraction: Double(irregular) / (n - 1))
     }
+
+    /// Entropy of the last 30 s of intervals. Worked out only when the cheaper measures already agree.
+    private func windowCOSEn() -> Double? { Stats.cosen(window.active.map(\.ms)) }
 
     /// AF is irregularly irregular. Bigeminy/trigeminy repeat: each interval matches the one
     /// 2–4 beats earlier. Returns the best match share over those lags.
