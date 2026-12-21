@@ -45,8 +45,6 @@ final class AlarmController {
     var walkGoal = 0
     /// Called ~2 s into an alarm with the media volume before the alarm and now, for the log.
     var onVolumeCheck: ((_ before: Float, _ now: Float) -> Void)?
-    /// Called when the media volume drops below `lowVolume` while a night is running.
-    var onVolumeLowered: ((Float) -> Void)?
     /// Below this the alarm may be too quiet to wake you if it can't turn the volume up.
     static let lowVolume: Float = 0.7
     /// How soon Apple's alarm joins in when the in-app alarm couldn't turn the volume up.
@@ -81,7 +79,6 @@ final class AlarmController {
     @ObservationIgnored private var lastVolumeAssert = Date.distantPast
     @ObservationIgnored private var alarmText = (title: "", body: "", file: "alarm")
     @ObservationIgnored private var volumeObservation: NSKeyValueObservation?
-    @ObservationIgnored private var volumeWasLow = false
     /// Steps are being counted: you're awake, so the backup alarm stands down.
     @ObservationIgnored private var userIsUp = false
     private static let volumeBeforeNightKey = "volumeBeforeNight"
@@ -193,7 +190,6 @@ final class AlarmController {
         let d = UserDefaults.standard
         if d.object(forKey: Self.volumeBeforeNightKey) == nil { d.set(systemVolume.current, forKey: Self.volumeBeforeNightKey) }
         systemVolume.set(1.0)
-        volumeWasLow = false
     }
 
     /// Puts back the volume from before the night (kept across app relaunches).
@@ -218,12 +214,6 @@ final class AlarmController {
                 }
             }
             return
-        }
-        if v < Self.lowVolume, !volumeWasLow {
-            volumeWasLow = true
-            onVolumeLowered?(v)
-        } else if v >= Self.lowVolume {
-            volumeWasLow = false
         }
     }
 

@@ -68,15 +68,25 @@ struct LiveECGView: View {
     /// Baseline height from the top: R waves point up on the H10.
     private static let baselineFraction = 0.62
 
+    /// Height of the strip.
+    var height: CGFloat = 130
+    /// Inside the Record screen's rhythm card: the label sits on the strip and the card is its background.
+    var inCard = false
+
     private var paper: Bool { settings.app.ecgPaperScale }
+
+    private var scale: String {
+        (session.isDemo ? "synthetic" : "130 Hz") + (paper ? " · 25 mm/s · 10 mm/mV" : " · fitted")
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text("ECG").font(.caption)
-                Spacer()
-                Text((session.isDemo ? "synthetic" : "130 Hz") + (paper ? " · 25 mm/s · 10 mm/mV" : " · fitted"))
-                    .font(.caption2).foregroundStyle(.secondary)
+            if !inCard {
+                HStack {
+                    Text("ECG").font(.caption)
+                    Spacer()
+                    Text(scale).font(.caption2).foregroundStyle(.secondary)
+                }
             }
             TimelineView(.animation(minimumInterval: 1.0 / 30)) { ctx in
                 let ecg = session.liveECG
@@ -92,9 +102,14 @@ struct LiveECGView: View {
                     }
                 }
             }
-            .frame(height: 130)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.06)))
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay(alignment: .topLeading) {
+                if inCard {
+                    Text("ECG · " + scale).font(.caption2).foregroundStyle(.secondary).padding(.horizontal, 12).padding(.top, 8)
+                }
+            }
+            .frame(height: height)
+            .background { if !inCard { RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.06)) } }
+            .clipShape(RoundedRectangle(cornerRadius: inCard ? 0 : 10))
         }
     }
 

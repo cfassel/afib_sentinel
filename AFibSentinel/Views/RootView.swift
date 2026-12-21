@@ -7,6 +7,8 @@ struct RootView: View {
         TabView {
             NightView()
                 .tabItem { Label("Record", systemImage: "waveform.path.ecg") }
+            HRVView()
+                .tabItem { Label("HRV", systemImage: "heart.text.square") }
             NotesView()
                 .tabItem { Label("Notes", systemImage: "square.and.pencil") }
             HistoryView()

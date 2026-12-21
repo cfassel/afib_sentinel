@@ -67,11 +67,6 @@ final class NightSession {
         walk.onUp = { [weak self] in self?.alarms.userIsWalking() }
         // Counting broke partway: the alarm screen shows its button, so no more repeat alarms.
         walk.onFail = { [weak self] in self?.alarms.walkGoal = 0 }
-        alarms.onVolumeLowered = { [weak self] v in
-            // Awake alerts don't use the volume.
-            guard let self, self.isRecording, !self.isDemo, self.mode == .night else { return }
-            self.log(EventRecord(t: Date().timeIntervalSince1970, type: "volume_low", detail: String(format: "volume=%.0f%%", v * 100)))
-        }
         resumeIfNeeded()
     }
 

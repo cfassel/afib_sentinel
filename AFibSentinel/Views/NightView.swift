@@ -197,84 +197,77 @@ private struct CheckRow: View {
 
 // MARK: - During the night
 
+/// The Record screen while recording: everything but recent events fits on one screen.
 private struct MonitorView: View {
     @Environment(NightSession.self) private var session
     @Environment(PolarH10Client.self) private var ble
     @State private var confirmStop = false
     @State private var lookBack = false
+    @State private var calibrating = false
+    @State private var pWaveTip = false
+
+    static let card = Color(white: 0.11)
+    static let heartRed = Color(red: 1, green: 0.45, blue: 0.45)
+    static let asleepIndigo = Color(red: 0.37, green: 0.36, blue: 0.9)
+    /// The phone's volume shows yellow below this (alarms may be quiet), the strap's battery red below 20%.
+    static let volumeWarning: Float = 0.75
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 18) {
-                statusBar
-                modeSwitch
-                if let ep = session.snapshot.episode { episodeBanner(ep) }
+            VStack(spacing: 8) {
+                topBar
                 warnings
-                heartRate
-                LiveECGView()
-                if !session.isDemo { PWaveRow() }
-                if !session.isDemo { HRVCheckRow() }
-                counts
-                if !session.isDemo { PositionRow() }
-                Tachogram(beats: session.recentBeats, extras: session.recentEvents.filter { $0.type == "extra_beat" },
-                          afib: EventStyle.afibRanges(session.recentEvents))
-                    .frame(height: 150)
-                if session.sessionInfo != nil, !session.isDemo {
-                    Button { lookBack = true } label: {
-                        Label("Scroll back through tonight", systemImage: "clock.arrow.circlepath")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
+                topRow
+                rhythmCard
+                HStack(alignment: .top, spacing: 8) {
+                    countsBox
+                    positionBox.frame(width: 138)
                 }
+                .fixedSize(horizontal: false, vertical: true)
+                actionButtons
                 recentEvents
-                Button(role: .destructive) { confirmStop = true } label: {
-                    Text("Stop recording").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .padding(.top, 8)
             }
-            .padding()
+            .padding(.horizontal, 16)
+            .padding(.bottom, 16)
         }
         .background(Color.black.ignoresSafeArea())
-        .foregroundStyle(Color(white: 0.75))
+        .foregroundStyle(Color(white: 0.92))
         .confirmationDialog("Stop recording?", isPresented: $confirmStop, titleVisibility: .visible) {
             Button("Stop recording", role: .destructive) { session.stop() }
         }
         .sheet(isPresented: $lookBack) {
             if let info = session.sessionInfo { LookBackSheet(info: info) }
         }
+        .sheet(isPresented: $calibrating) { CalibrationSheet() }
         .task {
             // Resumed mid-night after an update never passed the bedtime checks: ask here.
             if session.mode == .night, session.settings.app.walkStepsToStop > 0 { await session.walk.prepareAccess() }
         }
     }
 
-    /// Asleep: alarms sound. Awake: alerts only vibrate. Switching to asleep turns the volume up
-    /// now, while the app is in front.
-    private var modeSwitch: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Picker("Mode", selection: Binding(get: { session.mode }, set: { session.setMode($0) })) {
-                Text("Asleep · alarm sound").tag(SessionMode.night)
-                Text("Awake · vibrate only").tag(SessionMode.day)
-            }
-            .pickerStyle(.segmented)
-            if session.mode == .day {
-                Text("Alerts vibrate at any time of day. Switch to Asleep before bed.").font(.caption)
-            }
-        }
-    }
+    // MARK: Top bar
 
-    private var statusBar: some View {
+    private var topBar: some View {
         TimelineView(.periodic(from: .now, by: 5)) { ctx in
-            HStack {
-                Image(systemName: ble.link == .connected ? "dot.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash")
-                    .foregroundStyle(linkColor(now: ctx.date))
-                Text(linkText(now: ctx.date))
-                Spacer()
-                if let b = ble.batteryPercent { Text("Strap \(b)%") }
-                if let start = session.startedAt { Text(Format.duration(ctx.date.timeIntervalSince(start))) }
+            HStack(spacing: 12) {
+                HStack(spacing: 6) {
+                    Circle().fill(linkColor(now: ctx.date)).frame(width: 8, height: 8)
+                    Text(linkText(now: ctx.date)).foregroundStyle(.white)
+                    if let start = session.startedAt {
+                        Text(Format.duration(ctx.date.timeIntervalSince(start))).foregroundStyle(.secondary)
+                    }
+                }
+                .lineLimit(1)
+                Spacer(minLength: 4)
+                if let b = ble.batteryPercent {
+                    Text("Strap \(b)%").foregroundStyle(b < 20 ? Color.red : Color.secondary)
+                }
+                volumeButton
+                modeToggle
             }
             .font(.footnote)
+            .monospacedDigit()
+            .frame(minHeight: 44)
         }
     }
 
@@ -283,12 +276,12 @@ private struct MonitorView: View {
         switch ble.link {
         case .connected:
             if let last = session.lastBeatAt, now.timeIntervalSince(last) > 15 {
-                return "Connected, no data for \(Int(now.timeIntervalSince(last)))\u{00A0}s. Is another app using the strap?"
+                return "No data \(Int(now.timeIntervalSince(last)))\u{00A0}s"
             }
-            if session.sensorContact == false { return "Poor skin contact" }
-            return ble.ecgStreaming ? "Recording R-R + ECG" : "Recording R-R"
-        case .reconnecting, .connecting: return "Strap lost, reconnecting…"
-        default: return "Strap not connected"
+            if session.sensorContact == false { return "Poor contact" }
+            return "Recording"
+        case .reconnecting, .connecting: return "Reconnecting…"
+        default: return "Strap off"
         }
     }
 
@@ -298,109 +291,318 @@ private struct MonitorView: View {
         return .green
     }
 
-    private func episodeBanner(_ ep: AFibEpisode) -> some View {
-        TimelineView(.periodic(from: .now, by: 30)) { ctx in
-            // Up to the last beat: the same as now while beats arrive, and right in the demo, whose beats run ahead.
-            let dur = max(0, (session.snapshot.lastBeat ?? ctx.date.timeIntervalSince1970) - ep.start)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Possible AFib for \(Format.duration(dur))").font(.title3.bold()).foregroundStyle(.red)
-                // From its first irregular beat; confirmed after it had lasted a while.
-                Text("Since \(Format.clock(ep.start))" + (ep.inProgressAtRecordingStart ? " (or earlier)" : "")
-                     + " · confirmed \(Format.clock(ep.confirmedAt))")
-                if let cue = session.snapshot.conversionCueAt {
-                    Label("Since \(Format.clock(cue)) your rate is climbing and the rhythm tightening: conversion often follows. Keep moving.",
-                          systemImage: "figure.walk")
-                        .foregroundStyle(.green)
-                }
-                if dur >= 12 * 3600 {
-                    Text("Reaches 24 hours at \(Date(timeIntervalSince1970: ep.start + 24 * 3600).formatted(date: .abbreviated, time: .shortened))")
-                        .foregroundStyle(.orange)
-                }
+    /// The phone's volume; tap to turn it up for alarms (with the phone locked iOS won't let them).
+    private var volumeButton: some View {
+        let v = session.alarms.volume
+        let pct = Int((v * 100).rounded())
+        let low = v < Self.volumeWarning
+        return Button { session.alarms.raiseVolumeForNight() } label: {
+            HStack(spacing: 3) {
+                Image(systemName: low ? "speaker.wave.1.fill" : "speaker.wave.2.fill")
+                Text("\(pct)%")
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding()
-            .background(RoundedRectangle(cornerRadius: 12).fill(Color.red.opacity(0.15)))
+            .foregroundStyle(low ? Color.yellow : Color.secondary)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Phone volume \(pct) percent")
+        .accessibilityHint("Turns the volume up for alarms")
+    }
+
+    /// Asleep (moon): alarms sound. Awake (sun): alerts only vibrate.
+    private var modeToggle: some View {
+        let asleep = session.mode == .night
+        return Button { session.setMode(asleep ? .day : .night) } label: {
+            ZStack(alignment: asleep ? .trailing : .leading) {
+                Capsule().fill(asleep ? Self.asleepIndigo : Color(white: 0.23)).frame(width: 56, height: 32)
+                Circle().fill(.white).frame(width: 28, height: 28)
+                    .overlay {
+                        Image(systemName: asleep ? "moon.fill" : "sun.max.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(asleep ? Self.asleepIndigo : .orange)
+                    }
+                    .padding(2)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+            .animation(.snappy(duration: 0.2), value: asleep)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Mode")
+        .accessibilityValue(asleep ? "Asleep: alarms sound" : "Awake: alerts vibrate")
+        .accessibilityHint(asleep ? "Switches to awake" : "Switches to asleep")
     }
 
     @ViewBuilder private var warnings: some View {
         if session.phoneBatteryWarning {
-            Label("Phone battery below 20%. Plug it in.", systemImage: "battery.25").foregroundStyle(.orange)
+            Label("Phone battery below 20%. Plug it in.", systemImage: "battery.25")
+                .font(.footnote).foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading)
         }
         if session.snapshot.noisy {
             Label("Noisy signal. Detection paused until it clears. Check the strap.", systemImage: "waveform.path.ecg")
-                .foregroundStyle(.orange)
+                .font(.footnote).foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading)
         }
         if session.snapshot.signalLost {
-            Label("No data from the strap.", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
-        }
-        if !session.isDemo, session.mode == .night, session.alarms.volume < AlarmController.lowVolume {
-            // With the phone locked the alarm can't turn the volume up itself.
-            Button {
-                session.alarms.raiseVolumeForNight()
-            } label: {
-                Label("Volume is at \(Int((session.alarms.volume * 100).rounded()))%. Alarms may be too quiet to wake you. Tap to turn it up.",
-                      systemImage: "speaker.wave.1.fill")
-                    .multilineTextAlignment(.leading)
-            }
-            .foregroundStyle(.orange)
+            Label("No data from the strap.", systemImage: "exclamationmark.triangle.fill")
+                .font(.footnote).foregroundStyle(.red).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    private var heartRate: some View {
-        VStack(spacing: 0) {
+    // MARK: Heart rate, P waves, HRV (or possible AFib)
+
+    private var topRow: some View {
+        HStack(spacing: 8) {
+            heartRateBox.frame(width: 150)
+            if let ep = session.snapshot.episode {
+                afibBox(ep)
+            } else {
+                pWaveBox
+                hrvBox
+            }
+        }
+        .frame(minHeight: 96)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var heartRateBox: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
             Text(session.snapshot.heartRateBpm.map { String(format: "%.0f", $0) } ?? session.deviceHeartRate.map(String.init) ?? "--")
-                .font(.system(size: 96, weight: .thin, design: .rounded))
+                .font(.system(size: 56, weight: .thin, design: .rounded))
                 .monospacedDigit()
-                .foregroundStyle(Color(red: 1, green: 0.45, blue: 0.45).opacity(0.85))
-            Text("bpm").font(.caption)
+                .foregroundStyle(Self.heartRed)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            Text("bpm").font(.footnote).foregroundStyle(.secondary)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(RoundedRectangle(cornerRadius: 16).fill(Self.card))
     }
 
-    private var counts: some View {
+    private func stat(_ title: String, _ value: String, unit: String? = nil, _ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Text(value).font(.title2).monospacedDigit().foregroundStyle(.white)
+                if let unit { Text(unit).font(.footnote).foregroundStyle(.secondary) }
+            }
+            Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: 16).fill(Self.card))
+    }
+
+    /// Share of recent beats with a P wave, and its size: tap for what that means.
+    private var pWaveBox: some View {
         let s = session.snapshot
-        return VStack(spacing: 6) {
-            countGrid(s)
-            if s.unconfirmedLast60Min > 0 {
-                Text("Includes \(s.unconfirmedLast60Min) unconfirmed in the last hour: early by their timing, but the ECG couldn't check them.")
-                    .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        let (value, detail): (String, String) = {
+            if session.isDemo { return ("—", "no ECG in the demo") }
+            guard ble.ecgStreaming else { return ("—", "ECG off") }
+            guard let uv = s.pWaveMicrovolts else { return ("—", "learning your beats") }
+            guard let share = s.pWaveShare else { return ("—", String(format: "%.0f µV · can't judge now", uv)) }
+            return (String(format: "%.0f%%", share * 100), String(format: "%.0f µV", uv))
+        }()
+        return Button { pWaveTip = true } label: { stat("P waves", value, detail) }
+            .buttonStyle(.plain)
+            .accessibilityHint("Explains the P-wave check")
+            .popover(isPresented: $pWaveTip) {
+                Text("AFib Sentinel checks each beat for a P wave: sinus rhythm has one, AFib doesn't, and an AFib episode only ends once they're back. A bigger P wave makes the check surer. Wetting the electrodes, or moving the strap a little higher or lower, can change its size: keep the position where it reads highest.")
+                    .font(.footnote)
+                    .padding()
+                    .frame(width: 300)
+                    .presentationCompactAdaptation(.popover)
             }
+    }
+
+    /// RMSSD of the last minute's clean beats (none while the rhythm may be AFib, or the signal is noisy).
+    private var hrvBox: some View {
+        if let v = session.snapshot.rmssd60Ms {
+            return stat("HRV", String(format: "%.0f", v), unit: "ms", "last 60 s")
+        }
+        return stat("HRV", "—", session.snapshot.noisy ? "noisy signal" : "needs a clean minute")
+    }
+
+    private func afibBox(_ ep: AFibEpisode) -> some View {
+        TimelineView(.periodic(from: .now, by: 30)) { ctx in
+            // Up to the last beat: the same as now while beats arrive, and right in the demo, whose beats run ahead.
+            let dur = max(0, (session.snapshot.lastBeat ?? ctx.date.timeIntervalSince1970) - ep.start)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Possible AFib").font(.footnote.weight(.semibold)).foregroundStyle(Color(red: 1, green: 0.41, blue: 0.38))
+                Text(Format.duration(dur)).font(.title2).monospacedDigit().foregroundStyle(.white)
+                // From its first irregular beat; confirmed after it had lasted a while.
+                Text("since \(Format.clock(ep.start))" + (ep.inProgressAtRecordingStart ? " or earlier" : "")
+                     + " · confirmed \(Format.clock(ep.confirmedAt))")
+                    .font(.caption2).foregroundStyle(Color(red: 1, green: 0.71, blue: 0.69))
+                if session.snapshot.conversionCueAt != nil {
+                    Label("Conversion often follows: keep moving", systemImage: "figure.walk")
+                        .font(.caption2).foregroundStyle(.green)
+                }
+                if dur >= 12 * 3600 {
+                    Text("Reaches 24 hours at \(Date(timeIntervalSince1970: ep.start + 24 * 3600).formatted(date: .abbreviated, time: .shortened))")
+                        .font(.caption2).foregroundStyle(.orange)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 16).fill(Color.red.opacity(0.18)))
         }
     }
 
-    private func countGrid(_ s: DetectorSnapshot) -> some View {
-        Grid(horizontalSpacing: 24, verticalSpacing: 6) {
-            GridRow {
-                Text("")
-                Text("5 min").font(.caption)
-                Text("60 min").font(.caption)
+    // MARK: ECG and R-R
+
+    private var rhythmCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            LiveECGView(height: 144, inCard: true)
+            Rectangle().fill(Color(white: 0.22)).frame(height: 1).padding(.horizontal, 12)
+            Text("R-R intervals (ms)").font(.caption2).foregroundStyle(.secondary).padding(.horizontal, 12).padding(.top, 8)
+            Tachogram(beats: session.recentBeats, extras: session.recentEvents.filter { $0.type == "extra_beat" },
+                      afib: EventStyle.afibRanges(session.recentEvents))
+                .frame(height: 170)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
+        }
+        .background(RoundedRectangle(cornerRadius: 16).fill(Self.card))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
+    // MARK: Counts and position
+
+    private var countsBox: some View {
+        let s = session.snapshot
+        return VStack(alignment: .leading, spacing: 4) {
+            Grid(alignment: .trailing, horizontalSpacing: 10, verticalSpacing: 2) {
+                GridRow {
+                    Text("").gridColumnAlignment(.leading)
+                    Text("5 min")
+                    Text("60 min")
+                }
+                .font(.caption2).foregroundStyle(.secondary)
+                GridRow {
+                    Text("Early beats").font(.footnote).foregroundStyle(.white)
+                    Text("\(s.pacsLast5Min)").font(.title3).foregroundStyle(s.pacsLast5Min > 0 ? Color.orange : Color.white)
+                    Text("\(s.pacsLast60Min)").font(.title3).foregroundStyle(.white)
+                }
+                GridRow {
+                    Text("All extra beats").font(.footnote).foregroundStyle(.white)
+                    Text("\(s.extraBeatsLast5Min)").font(.title3).foregroundStyle(.white)
+                    Text("\(s.extraBeatsLast60Min)").font(.title3).foregroundStyle(.white)
+                }
             }
-            GridRow {
-                Text("Early beats (PAC)").gridColumnAlignment(.leading)
-                Text("\(s.pacsLast5Min)").font(.title2.monospacedDigit())
-                Text("\(s.pacsLast60Min)").font(.title2.monospacedDigit())
-            }
-            GridRow {
-                Text("All extra beats").gridColumnAlignment(.leading)
-                Text("\(s.extraBeatsLast5Min)").font(.title2.monospacedDigit())
-                Text("\(s.extraBeatsLast60Min)").font(.title2.monospacedDigit())
+            .monospacedDigit()
+            if s.unconfirmedLast60Min > 0 {
+                Text("Includes \(s.unconfirmedLast60Min) unconfirmed").font(.caption2).foregroundStyle(.secondary)
             }
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Self.card))
+    }
+
+    private var canCalibrate: Bool { ble.accStreaming && !session.isDemo }
+
+    /// Tonight's posture; tap to calibrate.
+    private var positionBox: some View {
+        let p = session.snapshot.posture
+        let calibration = session.settings.app.postureCalibration
+        let title: String = {
+            guard let p else { return "—" }
+            switch p.posture {
+            case .upright: return "Up"
+            case .back: return "On your back"
+            case .left: return "Left side"
+            case .right: return "Right side"
+            case .front: return "Face down"
+            case .side: return "On your side"
+            }
+        }()
+        let (detail, warn): (String, Bool) = {
+            if session.isDemo { return ("not in the demo", false) }
+            guard ble.accStreaming else { return ("accelerometer off", true) }
+            guard let p else { return ("waiting", false) }
+            if calibration == nil { return ("not calibrated", true) }
+            if p.calibrated == false, p.posture != .upright { return ("calibrate again", true) }
+            if p.posture == .upright { return ("calibrated", false) }
+            return (String(format: "raised %.0f°", p.incline) + (p.flat == true ? ", flat" : ""), false)
+        }()
+        return Button { calibrating = true } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Position").font(.caption).foregroundStyle(.secondary)
+                Text(title).font(.body).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.8)
+                HStack(spacing: 4) {
+                    if p.map({ $0.posture != .upright }) ?? false { InclineIcon().stroke(style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round)).frame(width: 16, height: 11) }
+                    Text(detail).lineLimit(1).minimumScaleFactor(0.8)
+                }
+                .font(.caption)
+                .foregroundStyle(warn ? Color.orange : Color.secondary)
+                Spacer(minLength: 0)
+                Text("Calibrate").font(.caption2).foregroundStyle(canCalibrate ? Color.blue : Color.secondary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 14).fill(Self.card))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!canCalibrate)
+        .accessibilityLabel("Position: \(title), \(detail)")
+        .accessibilityHint("Calibrates positions")
+    }
+
+    // MARK: Buttons and events
+
+    private var actionButtons: some View {
+        HStack(spacing: 8) {
+            Button { lookBack = true } label: {
+                Label("Scroll back", systemImage: "clock.arrow.circlepath")
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .foregroundStyle(.white)
+                    .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.17)))
+            }
+            .disabled(session.sessionInfo == nil || session.isDemo)
+            .opacity(session.sessionInfo == nil || session.isDemo ? 0.5 : 1)
+            Button { confirmStop = true } label: {
+                Text("Stop recording")
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .foregroundStyle(Color(red: 1, green: 0.41, blue: 0.38))
+                    .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.17)))
+            }
+        }
+        .buttonStyle(.plain)
+        .font(.body)
     }
 
     private var recentEvents: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Recent events").font(.caption)
-            ForEach(session.recentEvents.filter { $0.type != "artifact" && $0.type != "hrv" }.prefix(8), id: \.self) { e in
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Recent events").font(.footnote).foregroundStyle(.secondary)
+            ForEach(session.recentEvents.filter { $0.type != "artifact" && $0.type != "hrv" }.prefix(40), id: \.self) { e in
                 HStack(alignment: .top) {
-                    Text(Format.clock(e.t)).monospacedDigit()
+                    Text(Format.clock(e.t)).monospacedDigit().foregroundStyle(.secondary)
                     Text(EventStyle.label(e)).foregroundStyle(EventStyle.color(e))
-                    Spacer()
+                    Spacer(minLength: 0)
                 }
                 .font(.footnote)
             }
         }
+        .padding(.horizontal, 4)
+        .padding(.top, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// A back raised on a wedge, for the position box.
+private struct InclineIcon: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: r.minX, y: r.maxY))
+        p.addLine(to: CGPoint(x: r.minX + r.width * 0.55, y: r.maxY))
+        p.addLine(to: CGPoint(x: r.maxX - r.width * 0.12, y: r.minY + r.height * 0.45))
+        p.addEllipse(in: CGRect(x: r.maxX - r.width * 0.3, y: r.minY, width: r.height * 0.36, height: r.height * 0.36))
+        return p
     }
 }
 
@@ -634,152 +836,6 @@ enum PostureText {
         let flat = e.detail.contains("flat=true") ? ", flat" : ""
         let incline = SessionLoader.value("incline", in: e.detail).map { String(format: " (raised %.0f°)", $0) } ?? ""
         return p + flat + incline
-    }
-}
-
-/// How many recent beats showed a P wave, and its size: a bigger P wave makes the check surer, so
-/// this is where to see which strap position and electrode wetting work best.
-private struct PWaveRow: View {
-    @Environment(NightSession.self) private var session
-    @Environment(PolarH10Client.self) private var ble
-    @State private var showTip = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Image(systemName: "waveform.path")
-                Text(text)
-                Spacer()
-                Button { showTip.toggle() } label: { Image(systemName: "info.circle") }
-                    .buttonStyle(.plain)
-            }
-            if showTip {
-                Text("AFib Sentinel checks each beat for a P wave: sinus rhythm has one, AFib doesn't, and an AFib episode only ends once they're back. A bigger P wave makes the check surer. Wetting the electrodes, or moving the strap a little higher or lower, can change its size: keep the position where it reads highest.")
-                    .font(.caption)
-            }
-        }
-        .font(.footnote)
-    }
-
-    private var text: String {
-        guard ble.ecgStreaming else { return "P waves: need the ECG (Settings › Recording)" }
-        let s = session.snapshot
-        guard let uv = s.pWaveMicrovolts else { return "P waves: learning your normal beats" }
-        guard let share = s.pWaveShare else { return String(format: "P wave %.0f µV · can't judge now (fast or noisy)", uv) }
-        return String(format: "P waves in %.0f%% of beats · %.0f µV", share * 100, uv)
-    }
-}
-
-/// Two minutes still for a clean HRV reading.
-private struct HRVCheckRow: View {
-    @Environment(NightSession.self) private var session
-    @State private var showing = false
-
-    var body: some View {
-        HStack {
-            Image(systemName: "heart.text.square")
-            Text(summary)
-            Spacer()
-            Button("HRV check") { session.startHRVCheck(); showing = true }
-                .buttonStyle(.bordered)
-        }
-        .font(.footnote)
-        .sheet(isPresented: $showing, onDismiss: { session.endHRVCheck() }) { HRVCheckSheet() }
-    }
-
-    private var summary: String {
-        guard let r = session.hrvCheck?.reading, let v = r.rmssdMs, !r.duringAFib else { return "HRV: 2 minutes, sitting or lying still" }
-        return String(format: "HRV %.0f ms (RMSSD)", v)
-    }
-}
-
-private struct HRVCheckSheet: View {
-    @Environment(NightSession.self) private var session
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 20) {
-                if let check = session.hrvCheck {
-                    if let r = check.reading { result(r) } else { measuring(since: check.start) }
-                }
-                Spacer()
-            }
-            .padding()
-            .navigationTitle("HRV check")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
-        }
-    }
-
-    private func measuring(since start: Date) -> some View {
-        TimelineView(.periodic(from: .now, by: 1)) { ctx in
-            let left = max(0, NightSession.hrvCheckSeconds - ctx.date.timeIntervalSince(start))
-            VStack(spacing: 16) {
-                Text("Sit or lie still and breathe normally").font(.title3.bold()).multilineTextAlignment(.center)
-                Text(String(format: "%d:%02d", Int(left) / 60, Int(left) % 60)).font(.system(size: 56, weight: .bold).monospacedDigit())
-                ProgressView(value: 1 - left / NightSession.hrvCheckSeconds).padding(.horizontal, 40)
-                Text("Extra beats, the beat after each, noise and AFib are left out.")
-                    .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            }
-        }
-    }
-
-    @ViewBuilder private func result(_ r: HRVReading) -> some View {
-        if r.duringAFib {
-            Text("Possible AFib during the check: HRV isn't meaningful then (AFib's swings would read as huge HRV).")
-                .multilineTextAlignment(.center)
-        } else if let rmssd = r.rmssdMs, r.beats >= 60 {
-            VStack(spacing: 10) {
-                Text(String(format: "%.0f ms", rmssd)).font(.system(size: 56, weight: .bold))
-                Text("RMSSD").foregroundStyle(.secondary)
-                Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 6) {
-                    GridRow { Text("SDNN"); Text(r.sdnnMs.map { String(format: "%.0f ms", $0) } ?? "–") }
-                    GridRow { Text("pNN50"); Text(r.pnn50.map { String(format: "%.0f%%", $0 * 100) } ?? "–") }
-                    GridRow { Text("Heart rate"); Text(r.meanBpm.map { String(format: "%.0f bpm", $0) } ?? "–") }
-                    GridRow { Text("Beats used"); Text("\(r.beats) (\(r.excluded) left out)") }
-                }
-                Text("Logged with tonight's recording.").font(.caption).foregroundStyle(.secondary)
-            }
-        } else {
-            Text("Too few clean beats (\(r.beats), \(r.excluded) left out for extra beats or noise). Try again sitting still.")
-                .multilineTextAlignment(.center)
-        }
-        Button("Again") { session.startHRVCheck() }.buttonStyle(.bordered)
-    }
-}
-
-/// Tonight's posture, and the way into calibrating it.
-private struct PositionRow: View {
-    @Environment(NightSession.self) private var session
-    @Environment(PolarH10Client.self) private var ble
-    @State private var calibrating = false
-
-    var body: some View {
-        HStack {
-            Image(systemName: "bed.double")
-            VStack(alignment: .leading, spacing: 2) {
-                Text(session.snapshot.posture.map(PostureText.describe) ?? "Position: waiting for the accelerometer")
-                Text(status).font(.caption).foregroundStyle(session.settings.app.postureCalibration == nil ? .orange : .secondary)
-            }
-            Spacer()
-            Button("Calibrate") { calibrating = true }
-                .buttonStyle(.bordered)
-                .disabled(!ble.accStreaming || session.isDemo)
-        }
-        .font(.footnote)
-        .sheet(isPresented: $calibrating) { CalibrationSheet() }
-    }
-
-    private var status: String {
-        guard let c = session.settings.app.postureCalibration else {
-            return ble.accStreaming ? "Not calibrated: no position alarm" : "Accelerometer off (Settings › Recording)"
-        }
-        if session.snapshot.posture?.calibrated == false, session.snapshot.posture?.posture != .upright {
-            return "Strap sits differently from the calibration: calibrate again"
-        }
-        let when = Date(timeIntervalSince1970: c.t)
-        return Date().timeIntervalSince(when) < 12 * 3600 ? "Calibrated tonight" : "Calibrated \(when.formatted(date: .abbreviated, time: .omitted))"
     }
 }
 
